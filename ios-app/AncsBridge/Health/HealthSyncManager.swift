@@ -242,6 +242,18 @@ final class HealthSyncManager: ObservableObject {
                                                index: index, ackedIds: ackedIds)
             }
 
+        case .floors(let count, let startMs, let endMs):
+            writer.writeFloors(count: count, startMs: startMs, endMs: endMs, recordId: record.recordId) { [weak self] ok in
+                self?.continueAfterSimpleWrite(ok, record: record, records: records,
+                                               index: index, ackedIds: ackedIds)
+            }
+
+        case .distanceCm(let count, let startMs, let endMs):
+            writer.writeDistanceCm(count: count, startMs: startMs, endMs: endMs, recordId: record.recordId) { [weak self] ok in
+                self?.continueAfterSimpleWrite(ok, record: record, records: records,
+                                               index: index, ackedIds: ackedIds)
+            }
+
         case .sleep(let stage, let startMs, let endMs):
             writer.writeSleep(stage: stage, startMs: startMs, endMs: endMs, recordId: record.recordId) { [weak self] ok in
                 self?.continueAfterSimpleWrite(ok, record: record, records: records,

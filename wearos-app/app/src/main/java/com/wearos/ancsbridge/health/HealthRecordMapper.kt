@@ -21,6 +21,18 @@ object HealthRecordMapper {
             entity.startEpochMs,
             entity.endEpochMs
         )
+        HealthTlv.TYPE_FLOORS -> HealthTlv.Floors(
+            entity.recordId,
+            entity.value?.toLong() ?: 0L,
+            entity.startEpochMs,
+            entity.endEpochMs
+        )
+        HealthTlv.TYPE_DISTANCECM -> HealthTlv.DistanceCm(
+            entity.recordId,
+            entity.value?.toLong() ?: 0L,
+            entity.startEpochMs,
+            entity.endEpochMs
+        )
         HealthTlv.TYPE_SLEEP -> {
             val meta = JSONObject(entity.metaJson ?: "{}")
             HealthTlv.SleepStage(entity.recordId, meta.optInt("stage", HealthTlv.SLEEP_AWAKE), entity.startEpochMs, entity.endEpochMs)
@@ -87,6 +99,20 @@ object HealthRecordMapper {
 
     fun steps(count: Long, startEpochMs: Long, endEpochMs: Long) = HealthRecordEntity(
         type = HealthTlv.TYPE_STEPS,
+        startEpochMs = startEpochMs,
+        endEpochMs = endEpochMs,
+        value = count.toDouble()
+    )
+
+    fun floors(count: Long, startEpochMs: Long, endEpochMs: Long) = HealthRecordEntity(
+        type = HealthTlv.TYPE_FLOORS,
+        startEpochMs = startEpochMs,
+        endEpochMs = endEpochMs,
+        value = count.toDouble()
+    )
+
+    fun distanceCm(count: Long, startEpochMs: Long, endEpochMs: Long) = HealthRecordEntity(
+        type = HealthTlv.TYPE_DISTANCECM,
         startEpochMs = startEpochMs,
         endEpochMs = endEpochMs,
         value = count.toDouble()

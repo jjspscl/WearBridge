@@ -65,6 +65,36 @@ final class HealthTLVTests: XCTestCase {
         XCTAssertEqual(endMs, 200)
     }
 
+    func testDecodeFloors() throws {
+        let data = batch(1) { w in
+            record(&w, type: 9, id: 7) { p in
+                p.u32(8_500)
+                p.u64(100)
+                p.u64(200)
+            }
+        }
+        let records = try HealthTLVDecoder.decodeBatch(data)
+        guard case .floors(let count, let startMs, let endMs) = try XCTUnwrap(records.first).payload else { return XCTFail() }
+        XCTAssertEqual(count, 8_500)
+        XCTAssertEqual(startMs, 100)
+        XCTAssertEqual(endMs, 200)
+    }
+
+    func testDecodeDistanceCm() throws {
+        let data = batch(1) { w in
+            record(&w, type: 10, id: 7) { p in
+                p.u32(8_500)
+                p.u64(100)
+                p.u64(200)
+            }
+        }
+        let records = try HealthTLVDecoder.decodeBatch(data)
+        guard case .distanceCm(let count, let startMs, let endMs) = try XCTUnwrap(records.first).payload else { return XCTFail() }
+        XCTAssertEqual(count, 8_500)
+        XCTAssertEqual(startMs, 100)
+        XCTAssertEqual(endMs, 200)
+    }
+
     func testDecodeSleep() throws {
         let data = batch(1) { w in
             record(&w, type: 3, id: 9) { p in

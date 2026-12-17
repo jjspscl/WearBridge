@@ -103,11 +103,41 @@ class HealthServicesCollector(
         }
     }
 
+    private val floors = DailyCounter()
+    private val distance = DailyCounter()
+    private val dailySteps = DailyCounter()
+    @Volatile private var useDailySteps = false
+
+    private fun delta(counter: DailyCounter, value: Double, end: Instant) =
+        counter.update(value, end.toEpochMilli(), end.atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay())
+
+    private fun queue(record: HealthRecordEntity) {
+        scope.launch {
+            dao.insert(record)
+            onRecordsAvailable()
+        }
+    }
+
     fun start() {
         scope.launch {
             try {
+                val types = mutableSetOf<androidx.health.services.client.data.DeltaDataType<*, *>>()
+                val supported = runCatching {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        passiveClient.getCapabilitiesAsync().get(10, java.util.concurrent.TimeUnit.SECONDS)
+                            .supportedDataTypesPassiveMonitoring
+                    }
+                }.getOrNull()
+                useDailySteps = supported != null && DataType.STEPS !in supported && DataType.STEPS_DAILY in supported
+                if (useDailySteps) types.add(DataType.STEPS_DAILY)
+                else if (supported == null || DataType.STEPS in supported) types.add(DataType.STEPS)
+                if (supported != null) {
+                    if (DataType.FLOORS_DAILY in supported) types.add(DataType.FLOORS_DAILY)
+                    if (DataType.DISTANCE_DAILY in supported) types.add(DataType.DISTANCE_DAILY)
+                }
+                if (types.isEmpty()) return@launch
                 val config = PassiveListenerConfig.builder()
-                    .setDataTypes(setOf(DataType.STEPS))
+                    .setDataTypes(types)
                     .setShouldUserActivityInfoBeRequested(false)
                     .build()
                 // setPassiveListenerCallback(config, executor, callback) is void in
@@ -279,14 +309,32 @@ class HealthServicesCollector(
         }
 
         override fun onNewDataPointsReceived(dataPoints: DataPointContainer) {
-            // Passive carries steps only (HR is exclusively MeasureClient-polled
+            // Passive carries motion counts (HR is exclusively MeasureClient-polled
             // so the cadence is guaranteed). The OPW3 emits a point every ~5 s
             // with near-zero deltas at rest — aggregate, never insert per point.
             // Data points carry durations-from-boot, converted to wall-clock via
             // the boot instant (now − elapsedRealtime). The converters use
             // Java-style names (getStartInstant/getEndInstant) in 1.1.0.
             val bootInstant = Instant.now().minusMillis(SystemClock.elapsedRealtime())
+            dataPoints.getData(DataType.FLOORS_DAILY).forEach { p ->
+                delta(floors, p.value, p.getEndInstant(bootInstant))?.let {
+                    queue(HealthRecordMapper.floors(it.count, it.start, it.end))
+                }
+            }
+            dataPoints.getData(DataType.DISTANCE_DAILY).forEach { p ->
+                delta(distance, p.value * 100.0, p.getEndInstant(bootInstant))?.let {
+                    queue(HealthRecordMapper.distanceCm(it.count, it.start, it.end))
+                }
+            }
             synchronized(stepsBucket) {
+                if (useDailySteps) {
+                    dataPoints.getData(DataType.STEPS_DAILY).forEach { p ->
+                        delta(dailySteps, p.value.toDouble(), p.getEndInstant(bootInstant))?.let {
+                            stepsBucket.add(it.count, it.start, it.end)
+                        }
+                    }
+                    return
+                }
                 dataPoints.getData(DataType.STEPS).forEach { p ->
                     stepsBucket.add(
                         p.value,

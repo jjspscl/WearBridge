@@ -274,9 +274,9 @@ class PeripheralManager: NSObject, ObservableObject {
         healthControlCharacteristic = CBMutableCharacteristic(
             type: BLEConstants.healthControlCharacteristicUUID,
             // B5: watch writes HELLO/PING; iOS notifies ACK/TIME_SYNC/PONG; readable as time-sync snapshot
-            properties: [.read, .notify, .write, .writeWithoutResponse],
+            properties: [.read, .notify, .notifyEncryptionRequired, .write, .writeWithoutResponse],
             value: nil,
-            permissions: [.readable, .writeable]
+            permissions: [.readable, .writeable, .readEncryptionRequired, .writeEncryptionRequired]
         )
 
         healthDataCharacteristic = CBMutableCharacteristic(
@@ -284,7 +284,7 @@ class PeripheralManager: NSObject, ObservableObject {
             // B6: watch writes TLV record batches (one complete batch per write)
             properties: [.write, .writeWithoutResponse],
             value: nil,
-            permissions: [.writeable]
+            permissions: [.writeable, .writeEncryptionRequired]
         )
 
         companionService = CBMutableService(
@@ -371,7 +371,7 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
             if request.characteristic.uuid == BLEConstants.quickReplyCharacteristicUUID,
                let data = request.value,
                let payload = String(data: data, encoding: .utf8) {
-                logger.info("Quick reply received: \(payload)")
+                logger.debug("Quick reply received")
                 handleQuickReply(payload)
             } else if request.characteristic.uuid == BLEConstants.healthControlCharacteristicUUID,
                       let data = request.value {

@@ -16,7 +16,7 @@ struct HealthSyncCard: View {
                     Text("Watch → Apple Health")
                         .font(.body)
                         .fontWeight(.medium)
-                    Text(health.isHealthKitAuthorized ? "Authorized" : "HealthKit access not granted")
+                    Text(health.isHealthKitAuthorized ? "Some or all writes allowed" : "No HealthKit write access")
                         .font(.caption)
                         .foregroundColor(health.isHealthKitAuthorized ? .secondary : .orange)
                 }
@@ -93,6 +93,8 @@ struct HealthSyncCard: View {
     private static func typeLabel(_ key: String) -> String {
         switch key {
         case "heartRate": return "Heart rate"
+        case "floors": return "Flights climbed"
+        case "distanceCm": return "Distance"
         case "steps": return "Steps"
         case "sleep": return "Sleep stages"
         case "sleepSummary": return "Sleep summary"

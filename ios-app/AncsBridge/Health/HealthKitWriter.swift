@@ -30,6 +30,7 @@ final class HealthKitWriter {
         let types: Set<HKSampleType> = [
             HKQuantityType(.heartRate),
             HKQuantityType(.stepCount),
+            HKQuantityType(.flightsClimbed),
             HKQuantityType(.activeEnergyBurned),
             HKQuantityType(.distanceWalkingRunning),
             HKQuantityType(.distanceCycling),
@@ -41,7 +42,7 @@ final class HealthKitWriter {
             if let error = error {
                 self.logger.error("HealthKit authorization error: \(error.localizedDescription)")
             }
-            completion(granted && error == nil)
+            completion(granted && error == nil && types.contains { self.store.authorizationStatus(for: $0) == .sharingAuthorized })
         }
     }
 
@@ -64,6 +65,30 @@ final class HealthKitWriter {
         let sample = HKQuantitySample(
             type: HKQuantityType(.stepCount),
             quantity: HKQuantity(unit: .count(), doubleValue: Double(count)),
+            start: Date(timeIntervalSince1970: Double(startMs) / 1000.0),
+            end: Date(timeIntervalSince1970: Double(endMs) / 1000.0),
+            device: HealthKitWriter.watchDevice,
+            metadata: HealthKitWriter.metadata(for: recordId)
+        )
+        save(sample, completion: completion)
+    }
+
+    func writeFloors(count: UInt32, startMs: Int64, endMs: Int64, recordId: Int64, completion: @escaping (Bool) -> Void) {
+        let sample = HKQuantitySample(
+            type: HKQuantityType(.flightsClimbed),
+            quantity: HKQuantity(unit: .count(), doubleValue: Double(count)),
+            start: Date(timeIntervalSince1970: Double(startMs) / 1000.0),
+            end: Date(timeIntervalSince1970: Double(endMs) / 1000.0),
+            device: HealthKitWriter.watchDevice,
+            metadata: HealthKitWriter.metadata(for: recordId)
+        )
+        save(sample, completion: completion)
+    }
+
+    func writeDistanceCm(count: UInt32, startMs: Int64, endMs: Int64, recordId: Int64, completion: @escaping (Bool) -> Void) {
+        let sample = HKQuantitySample(
+            type: HKQuantityType(.distanceWalkingRunning),
+            quantity: HKQuantity(unit: .meter(), doubleValue: Double(count) / 100.0),
             start: Date(timeIntervalSince1970: Double(startMs) / 1000.0),
             end: Date(timeIntervalSince1970: Double(endMs) / 1000.0),
             device: HealthKitWriter.watchDevice,
@@ -265,7 +290,7 @@ final class HealthKitWriter {
     /// build gets the full device attribution.
     static let watchDevice: HKDevice? = {
         #if os(iOS)
-        return HKDevice(name: "OnePlus Watch 3 (watch-bridge)", manufacturer: "OnePlus", model: "OPW3",
+        return HKDevice(name: "WearBridge", manufacturer: nil, model: nil,
                         hardwareVersion: nil, firmwareVersion: nil, softwareVersion: nil,
                         localIdentifier: nil, udiDeviceIdentifier: nil)
         #else

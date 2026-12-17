@@ -1,8 +1,8 @@
 plugins {
-    id("com.google.devtools.ksp")
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.devtools.ksp")
 }
 
 android {
@@ -46,10 +46,6 @@ android {
         compose = true
     }
 
-    testOptions {
-        // JVM unit tests have no android.util.Log; without this every parser test throws.
-        unitTests.isReturnDefaultValues = true
-    }
 }
 
 dependencies {

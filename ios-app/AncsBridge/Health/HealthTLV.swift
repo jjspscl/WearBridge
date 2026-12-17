@@ -11,6 +11,8 @@ import Foundation
 enum HealthRecordType: UInt8, CaseIterable {
     case heartRate = 1
     case steps = 2
+    case floors = 9
+    case distanceCm = 10
     case sleep = 3
     case sleepSummary = 4
     case workoutHeader = 5
@@ -49,6 +51,8 @@ struct SleepStageDuration {
 enum HealthRecordPayload {
     case heartRate(bpm: UInt16, startMs: Int64)
     case steps(count: UInt32, startMs: Int64, endMs: Int64)
+    case floors(count: UInt32, startMs: Int64, endMs: Int64)
+    case distanceCm(count: UInt32, startMs: Int64, endMs: Int64)
     case sleep(stage: UInt8, startMs: Int64, endMs: Int64)
     case sleepSummary(startMs: Int64, endMs: Int64, stages: [SleepStageDuration])
     case workoutHeader(WorkoutHeader)
@@ -315,6 +319,16 @@ enum HealthTLVDecoder {
             let startMs = Int64(bitPattern: try r.readU64())
             let endMs = Int64(bitPattern: try r.readU64())
             parsed = .steps(count: count, startMs: startMs, endMs: endMs)
+        case .floors:
+            let count = try r.readU32()
+            let startMs = Int64(bitPattern: try r.readU64())
+            let endMs = Int64(bitPattern: try r.readU64())
+            parsed = .floors(count: count, startMs: startMs, endMs: endMs)
+        case .distanceCm:
+            let count = try r.readU32()
+            let startMs = Int64(bitPattern: try r.readU64())
+            let endMs = Int64(bitPattern: try r.readU64())
+            parsed = .distanceCm(count: count, startMs: startMs, endMs: endMs)
         case .sleep:
             let stage = try r.readU8()
             let startMs = Int64(bitPattern: try r.readU64())

@@ -14,6 +14,8 @@ object HealthTlv {
     // Record types
     const val TYPE_HEART_RATE = 1
     const val TYPE_STEPS = 2
+    const val TYPE_FLOORS = 9
+    const val TYPE_DISTANCECM = 10
     const val TYPE_SLEEP = 3
     const val TYPE_SLEEP_SUMMARY = 4
     const val TYPE_WORKOUT_HEADER = 5
@@ -112,6 +114,24 @@ object HealthTlv {
         val endEpochMs: Long
     ) : WireRecord() {
         override val type get() = TYPE_STEPS
+    }
+
+    data class Floors(
+        override val recordId: Long,
+        val count: Long,
+        val startEpochMs: Long,
+        val endEpochMs: Long
+    ) : WireRecord() {
+        override val type get() = TYPE_FLOORS
+    }
+
+    data class DistanceCm(
+        override val recordId: Long,
+        val count: Long,
+        val startEpochMs: Long,
+        val endEpochMs: Long
+    ) : WireRecord() {
+        override val type get() = TYPE_DISTANCECM
     }
 
     data class SleepStage(
@@ -216,6 +236,14 @@ object HealthTlv {
             u64(record.recordId); u32(record.stepCount)
             u64(record.startEpochMs); u64(record.endEpochMs)
         }
+        is Floors -> ByteWriter(28).apply {
+            u64(record.recordId); u32(record.count)
+            u64(record.startEpochMs); u64(record.endEpochMs)
+        }
+        is DistanceCm -> ByteWriter(28).apply {
+            u64(record.recordId); u32(record.count)
+            u64(record.startEpochMs); u64(record.endEpochMs)
+        }
         is SleepStage -> ByteWriter(25).apply {
             u64(record.recordId); u8(record.stage)
             u64(record.startEpochMs); u64(record.endEpochMs)
@@ -294,6 +322,8 @@ object HealthTlv {
     private fun encodedPayloadSize(record: WireRecord): Int = when (record) {
         is HeartRate -> 18
         is Steps -> 28
+        is Floors -> 28
+        is DistanceCm -> 28
         is SleepStage -> 25
         is SleepSummary -> 25 + record.stages.size * 5
         is WorkoutHeader -> 43
@@ -398,6 +428,8 @@ object HealthTlv {
         return when (type) {
             TYPE_HEART_RATE -> HeartRate(recordId, r.u16(), r.u64())
             TYPE_STEPS -> Steps(recordId, r.u32().toLong(), r.u64(), r.u64())
+            TYPE_FLOORS -> Floors(recordId, r.u32().toLong(), r.u64(), r.u64())
+            TYPE_DISTANCECM -> DistanceCm(recordId, r.u32().toLong(), r.u64(), r.u64())
             TYPE_SLEEP -> SleepStage(recordId, r.u8(), r.u64(), r.u64())
             TYPE_SLEEP_SUMMARY -> {
                 val start = r.u64(); val end = r.u64()

@@ -27,9 +27,9 @@
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>WearBridge needs Bluetooth to be discoverable by your watch.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>WearBridge writes your watch's heart rate, steps, sleep and workout data into Apple Health.</string>
+	<string>WearBridge writes your watch's heart rate, steps, flights climbed, distance, sleep and workout data into Apple Health.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>WearBridge writes your watch's heart rate, steps, sleep and workout data into Apple Health.</string>
+	<string>WearBridge writes your watch's heart rate, steps, flights climbed, distance, sleep and workout data into Apple Health.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>bluetooth-peripheral</string>
