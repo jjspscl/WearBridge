@@ -7,7 +7,7 @@ test -z "$(git status --porcelain)" || { echo 'Commit or stash local changes fir
 gh auth status --hostname github.com
 owner=$(gh api user --jq .login)
 test "$owner" != k97
-gh repo fork k97/WearBridge --clone=false --remote=false
+gh repo fork k97/WearBridge --clone=false
 target="$owner/WearBridge"
 test "$(gh api "repos/$target" --jq '.parent.full_name')" = k97/WearBridge || exit 1
 if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
