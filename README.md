@@ -1,3 +1,5 @@
+> **Galaxy health development branch** • Start with [HANDOFF.md](HANDOFF.md) for builds, changes and limitations. The upstream instructions below describe the original notification app. Health sync requires the companion from this branch.
+
 <p align="center">
   <img src="master-docs/AppleToWearOS/icon-light.png" width="120" alt="WearBridge icon" />
 </p>
