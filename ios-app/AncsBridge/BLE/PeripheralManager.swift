@@ -21,14 +21,25 @@ class PeripheralManager: NSObject, ObservableObject {
     @Published var isAdvertising = false
     @Published var bluetoothState: CBManagerState = .unknown
     @Published var discoveredWatches: [DiscoveredWatch] = []
+    /// True while a watch holds a subscription to the health-control
+    /// characteristic — the practical "bridge connected" signal for UI.
+    @Published private(set) var isWatchSubscribed = false
 
     let settingsStore = SettingsStore()
 
     private var companionService: CBMutableService?
     private var statusCharacteristic: CBMutableCharacteristic?
     private var callStateCharacteristic: CBMutableCharacteristic?
+    private var healthControlCharacteristic: CBMutableCharacteristic?
+    private var healthDataCharacteristic: CBMutableCharacteristic?
     private var serviceAdded = false
     private var scanTimer: Timer?
+    /// Health control notification that didn't fit the BLE buffer — retried
+    /// when the peripheral manager signals readiness.
+    private var pendingHealthControl: Data?
+
+    /// Health bridge: decodes B6 batches, writes to HealthKit, acks via B5.
+    let healthSyncManager = HealthSyncManager()
 
     /// Monitors phone call state via CallKit for live call status sync
     let callStateObserver = CallStateObserver()
@@ -69,6 +80,17 @@ class PeripheralManager: NSObject, ObservableObject {
         // Wire up call state observer to push BLE notifications
         callStateObserver.onCallStateChanged = { [weak self] state in
             self?.notifyCallState(state)
+        }
+        // Wire up health bridge acks/time-sync through this manager's B5 characteristic
+        healthSyncManager.channel = self
+        // Remote triggers live in SettingsStore; pushed after HELLO and on edits
+        healthSyncManager.triggersProvider = { [weak self] in
+            self?.settingsStore.remoteTriggers ?? []
+        }
+        // Fetched watch-app lists persist via SettingsStore (picker cache)
+        healthSyncManager.appListPersister = { [weak self] apps in
+            self?.settingsStore.watchApps = apps
+            self?.settingsStore.watchAppsFetchedAt = Date()
         }
         // Start/stop based on setting
         updateCallStateObserving()
@@ -249,11 +271,33 @@ class PeripheralManager: NSObject, ObservableObject {
             permissions: [.readable]
         )
 
+        healthControlCharacteristic = CBMutableCharacteristic(
+            type: BLEConstants.healthControlCharacteristicUUID,
+            // B5: watch writes HELLO/PING; iOS notifies ACK/TIME_SYNC/PONG; readable as time-sync snapshot
+            properties: [.read, .notify, .write, .writeWithoutResponse],
+            value: nil,
+            permissions: [.readable, .writeable]
+        )
+
+        healthDataCharacteristic = CBMutableCharacteristic(
+            type: BLEConstants.healthDataCharacteristicUUID,
+            // B6: watch writes TLV record batches (one complete batch per write)
+            properties: [.write, .writeWithoutResponse],
+            value: nil,
+            permissions: [.writeable]
+        )
+
         companionService = CBMutableService(
             type: BLEConstants.companionServiceUUID,
             primary: true
         )
-        companionService?.characteristics = [statusCharacteristic!, quickReplyCharacteristic, callStateCharacteristic!]
+        companionService?.characteristics = [
+            statusCharacteristic!,
+            quickReplyCharacteristic,
+            callStateCharacteristic!,
+            healthControlCharacteristic!,
+            healthDataCharacteristic!
+        ]
 
         peripheralManager.add(companionService!)
         serviceAdded = true
@@ -293,10 +337,16 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
         logger.info("Central subscribed: \(central.identifier)")
+        if characteristic.uuid == BLEConstants.healthControlCharacteristicUUID {
+            isWatchSubscribed = true
+        }
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
         logger.info("Central unsubscribed: \(central.identifier)")
+        if characteristic.uuid == BLEConstants.healthControlCharacteristicUUID {
+            isWatchSubscribed = false
+        }
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
@@ -305,6 +355,11 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
             peripheral.respond(to: request, withResult: .success)
         } else if request.characteristic.uuid == BLEConstants.callStateCharacteristicUUID {
             request.value = Data([callStateObserver.currentState])
+            peripheral.respond(to: request, withResult: .success)
+        } else if request.characteristic.uuid == BLEConstants.healthControlCharacteristicUUID {
+            // Time-sync snapshot without subscribing
+            let epochMs = Int64(Date().timeIntervalSince1970 * 1000)
+            request.value = HealthControlCodec.encode(.timeSync(epochMs: epochMs))
             peripheral.respond(to: request, withResult: .success)
         } else {
             peripheral.respond(to: request, withResult: .attributeNotFound)
@@ -318,8 +373,39 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
                let payload = String(data: data, encoding: .utf8) {
                 logger.info("Quick reply received: \(payload)")
                 handleQuickReply(payload)
+            } else if request.characteristic.uuid == BLEConstants.healthControlCharacteristicUUID,
+                      let data = request.value {
+                logger.debug("Health control write (\(data.count) bytes)")
+                healthSyncManager.handleControlWrite(data)
+            } else if request.characteristic.uuid == BLEConstants.healthDataCharacteristicUUID,
+                      let data = request.value {
+                logger.debug("Health data batch (\(data.count) bytes)")
+                healthSyncManager.handleDataWrite(data)
             }
             peripheral.respond(to: request, withResult: .success)
+        }
+    }
+
+    // MARK: - Health control channel
+
+    /// Sends a control notification (ACK/TIME_SYNC/PONG) to subscribed watches.
+    /// If the BLE buffer is full the message is queued and flushed on
+    /// peripheralManagerIsReady(toUpdateSubscribers:).
+    @discardableResult
+    func sendHealthControl(_ data: Data) -> Bool {
+        guard let char = healthControlCharacteristic else { return false }
+        let sent = peripheralManager.updateValue(data, for: char, onSubscribedCentrals: nil)
+        if !sent {
+            pendingHealthControl = data
+            logger.info("Health control buffered — BLE buffer full")
+        }
+        return sent
+    }
+
+    func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
+        if let data = pendingHealthControl {
+            pendingHealthControl = nil
+            _ = sendHealthControl(data)
         }
     }
 
@@ -356,6 +442,8 @@ extension PeripheralManager: CBCentralManagerDelegate {
         }
     }
 }
+
+extension PeripheralManager: HealthControlChannel {}
 
 // MARK: - DiscoveredWatch Model
 struct DiscoveredWatch: Identifiable {

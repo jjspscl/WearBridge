@@ -25,7 +25,8 @@ class GattCallback(
     private val onCharacteristicReadCallback: ((BluetoothGattCharacteristic, ByteArray) -> Unit)? = null,
     private val onCallStateChanged: ((ByteArray) -> Unit)? = null,
     /** Characteristics that aren't ANCS/companion (uppercase UUID, value). Returns true if handled. */
-    private val onOtherCharacteristicChanged: ((String, ByteArray) -> Boolean)? = null
+    private val onOtherCharacteristicChanged: ((String, ByteArray) -> Boolean)? = null,
+    private val onHealthControlChanged: ((ByteArray) -> Unit)? = null
 ) : BluetoothGattCallback() {
 
     companion object {
@@ -86,6 +87,10 @@ class GattCallback(
             AncsConstants.CALL_STATE_CHARACTERISTIC_UUID.toString().uppercase() -> {
                 Log.d(TAG, "Call State: ${data.toHexString()}")
                 onCallStateChanged?.invoke(data)
+            }
+            AncsConstants.HEALTH_CONTROL_CHARACTERISTIC_UUID.toString().uppercase() -> {
+                Log.d(TAG, "Health Control: ${data.size} bytes")
+                onHealthControlChanged?.invoke(data)
             }
             else -> {
                 if (onOtherCharacteristicChanged?.invoke(uuid, data) != true) {

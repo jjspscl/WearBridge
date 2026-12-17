@@ -24,8 +24,10 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.LinkedList
+import java.util.UUID
 
 /**
  * Manages the BLE GATT connection to an iPhone and the ANCS subscription lifecycle.
@@ -55,6 +57,22 @@ class BleConnectionManager(private val context: Context) {
             val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
             return adapter?.bondedDevices?.firstOrNull { it.address == address }
         }
+        private const val MAX_WRITE_ATTEMPTS = 5
+        private const val WRITE_RETRY_DELAY_MS = 150L
+
+        // Link watchdog (protocol §Link watchdog): PING every 180 s while the
+        // B5 subscription is active; two consecutive unanswered PINGs = zombie
+        // link → hard teardown so the reconnect machinery takes over. B7: the
+        // interval was 60 s — every PING wakes the BLE radio, so the slower
+        // cadence trades zombie-detection latency (~6–9 min instead of ~3)
+        // for battery. Acceptable for a personal tool.
+        private const val PING_INTERVAL_MS = 180_000L
+        private const val MAX_MISSED_PONGS = 2
+
+        // Control command bytes on B5 (mirrors HealthTlv.CMD_*; local copies
+        // keep the BLE layer decoupled from the health codec).
+        private const val CMD_PING_BYTE = 0x04
+        private const val CMD_PONG_BYTE = 0x05
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -70,6 +88,18 @@ class BleConnectionManager(private val context: Context) {
 
     private val _callStateEvents = MutableSharedFlow<ByteArray>(extraBufferCapacity = 16)
     val callStateEvents: SharedFlow<ByteArray> = _callStateEvents.asSharedFlow()
+
+    // Health bridge: control messages (ACK/READY) pushed by the iOS companion
+    private val _healthControlEvents = MutableSharedFlow<ByteArray>(extraBufferCapacity = 16)
+    val healthControlEvents: SharedFlow<ByteArray> = _healthControlEvents.asSharedFlow()
+
+    // Health bridge: fired when the …B5 CCCD subscription is active (safe to send HELLO)
+    private val _healthControlReady = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val healthControlReady: SharedFlow<Unit> = _healthControlReady.asSharedFlow()
+
+    /** Negotiated ATT MTU; effective health batch cap = min(negotiatedMtu − 3, 509). */
+    var negotiatedMtu: Int = 23
+        private set
 
     private var gatt: BluetoothGatt? = null
 
@@ -91,6 +121,25 @@ class BleConnectionManager(private val context: Context) {
     // CCCD write queue — must serialize descriptor writes
     private val descriptorWriteQueue = LinkedList<Pair<BluetoothGattCharacteristic, BluetoothGattDescriptor>>()
     private var isWritingDescriptor = false
+
+    // Serialized characteristic-write queue for the health characteristics (…B5/…B6).
+    // BLE allows one outstanding GATT operation; onCharacteristicWritten completes each entry.
+    private data class QueuedWrite(
+        val uuid: UUID,
+        val payload: ByteArray,
+        val attempts: Int,
+        val onResult: (Boolean) -> Unit
+    )
+
+    private val characteristicWriteQueue = LinkedList<QueuedWrite>()
+    private var currentWrite: QueuedWrite? = null
+    private var isSubscribedToHealthControl = false
+
+    // Link watchdog state (see companion docs). pongSinceLastPing is set from
+    // the GATT Binder thread — volatile boolean write/read only.
+    private var watchdogJob: Job? = null
+    @Volatile private var pongSinceLastPing = false
+    private var missedPongs = 0
 
     private var serviceDiscoveryRetries = 0
     private var notificationSourceChar: BluetoothGattCharacteristic? = null
@@ -143,6 +192,7 @@ class BleConnectionManager(private val context: Context) {
             clearCharacteristics()
             gatt.close()
             this.gatt = null
+            scope.launch { failAllQueuedWrites("disconnected") }
 
             if (autoReconnect && targetDevice != null) {
                 scheduleReconnect()
@@ -197,7 +247,14 @@ class BleConnectionManager(private val context: Context) {
             // If already subscribed (rediscovery for companion service), just read companion
             if (notificationSourceChar != null && dataSourceChar != null) {
                 Log.i(TAG, "ANCS already subscribed, checking companion service")
-                readCompanionStatus()
+                // Also (re)subscribe health control: iOS app relaunch without a
+                // link drop rediscovers services but never re-triggered the
+                // NS-subscribed path — without this, health sync stayed dead.
+                // subscribeToHealthControl is idempotent (gotcha #12).
+                scope.launch {
+                    readCompanionStatus()
+                    subscribeToHealthControl()
+                }
                 return@GattCallback
             }
 
@@ -236,6 +293,12 @@ class BleConnectionManager(private val context: Context) {
 
             val charUuid = descriptor.characteristic.uuid
             when (charUuid) {
+                AncsConstants.HEALTH_CONTROL_CHARACTERISTIC_UUID -> {
+                    Log.i(TAG, "Subscribed to health control — health sync can start")
+                    isSubscribedToHealthControl = true
+                    startLinkWatchdog()
+                    _healthControlReady.tryEmit(Unit)
+                }
                 AncsConstants.DATA_SOURCE_UUID -> {
                     Log.i(TAG, "Subscribed to Data Source, now subscribing to Notification Source")
                     notificationSourceChar?.let { subscribeToCharacteristic(it) }
@@ -256,7 +319,7 @@ class BleConnectionManager(private val context: Context) {
                     readGapDeviceName()
                     // Read companion status to notify iPhone app
                     readCompanionStatus()
-                    // Subscribe to call state from companion app (if available)
+                    // Subscribe to call state and health control from companion app (if available)
                     scope.launch {
                         delay(500) // Small delay to avoid GATT queue congestion
                         subscribeToCallState()
@@ -265,6 +328,7 @@ class BleConnectionManager(private val context: Context) {
                         this@BleConnectionManager.gatt?.let { g ->
                             ams.attach(g).forEach { subscribeToCharacteristic(it) }
                         }
+                        subscribeToHealthControl()
                     }
                 }
                 AmsConstants.ENTITY_UPDATE_UUID -> ams.onEntityUpdateSubscribed()
@@ -278,9 +342,13 @@ class BleConnectionManager(private val context: Context) {
                 Log.e(TAG, "Characteristic write failed: $status for ${characteristic.uuid}")
             }
             ams.onCharacteristicWritten(characteristic.uuid, status)
+            // GATT callbacks arrive on a Binder thread — hop to Main; the
+            // write queue is Main-confined (single-threaded by construction)
+            scope.launch { completeCurrentWrite(characteristic.uuid, status) }
         },
         onMtuChanged = { mtu, status ->
             Log.i(TAG, "MTU negotiated: $mtu (status=$status)")
+            negotiatedMtu = mtu
             // After MTU negotiation, discover services
             gatt?.discoverServices()
         },
@@ -292,6 +360,10 @@ class BleConnectionManager(private val context: Context) {
         },
         onOtherCharacteristicChanged = { uuid, data ->
             ams.onCharacteristicChanged(uuid, data)
+        },
+        onHealthControlChanged = { data ->
+            if (data.isNotEmpty() && data[0].toInt() == CMD_PONG_BYTE) pongSinceLastPing = true
+            _healthControlEvents.tryEmit(data)
         }
     )
 
@@ -509,6 +581,101 @@ class BleConnectionManager(private val context: Context) {
     }
 
     /**
+     * Subscribe to the health control characteristic (…B5) from the iOS companion app.
+     * Idempotent: on rediscovery (gotcha #12) re-emits readiness instead of re-subscribing.
+     */
+    fun subscribeToHealthControl() {
+        if (isSubscribedToHealthControl) {
+            startLinkWatchdog()
+            _healthControlReady.tryEmit(Unit)
+            return
+        }
+        val gatt = this.gatt ?: return
+        val service = gatt.getService(AncsConstants.COMPANION_SERVICE_UUID) ?: run {
+            Log.d(TAG, "subscribeToHealthControl: companion service not found")
+            return
+        }
+        val char = service.getCharacteristic(AncsConstants.HEALTH_CONTROL_CHARACTERISTIC_UUID) ?: run {
+            Log.d(TAG, "subscribeToHealthControl: health control characteristic not found")
+            return
+        }
+        subscribeToCharacteristic(char)
+        Log.i(TAG, "Subscribing to health control characteristic")
+    }
+
+    /**
+     * Queue a serialized write to a companion-service characteristic (health bridge).
+     * BLE permits one outstanding GATT operation; writes complete via
+     * onCharacteristicWritten, which drives the queue.
+     *
+     * The queue is Main-confined: enqueue (Main callers), completion (hopped from
+     * the GATT Binder thread via scope.launch), and retries (delayed launch) all
+     * mutate it on Dispatchers.Main — no lock needed.
+     */
+    fun enqueueWrite(characteristicUuid: UUID, payload: ByteArray, onResult: (Boolean) -> Unit = {}) {
+        scope.launch {
+            characteristicWriteQueue.add(QueuedWrite(characteristicUuid, payload, 0, onResult))
+            processCharacteristicWriteQueue()
+        }
+    }
+
+    /** Main-confined completion of the in-flight queued write. */
+    private fun completeCurrentWrite(uuid: UUID, status: Int) {
+        val req = currentWrite ?: return
+        if (req.uuid != uuid) return
+        currentWrite = null
+        req.onResult(status == BluetoothGatt.GATT_SUCCESS)
+        processCharacteristicWriteQueue()
+    }
+
+    private fun processCharacteristicWriteQueue() {
+        if (currentWrite != null) return
+        val gatt = this.gatt ?: run {
+            failAllQueuedWrites("no GATT connection")
+            return
+        }
+        val req = characteristicWriteQueue.poll() ?: return
+        val service = gatt.getService(AncsConstants.COMPANION_SERVICE_UUID) ?: run {
+            failWrite(req, "companion service not found")
+            return processCharacteristicWriteQueue()
+        }
+        val char = service.getCharacteristic(req.uuid) ?: run {
+            failWrite(req, "characteristic ${req.uuid} not found")
+            return processCharacteristicWriteQueue()
+        }
+        currentWrite = req
+        char.value = req.payload
+        char.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        val accepted = gatt.writeCharacteristic(char)
+        if (!accepted) {
+            // GATT busy (e.g. an out-of-band ANCS write in flight) — retry shortly
+            currentWrite = null
+            if (req.attempts < MAX_WRITE_ATTEMPTS) {
+                characteristicWriteQueue.addFirst(req.copy(attempts = req.attempts + 1))
+                scope.launch {
+                    delay(WRITE_RETRY_DELAY_MS)
+                    processCharacteristicWriteQueue()
+                }
+            } else {
+                failWrite(req, "writeCharacteristic rejected after $MAX_WRITE_ATTEMPTS attempts")
+                processCharacteristicWriteQueue()
+            }
+        }
+    }
+
+    private fun failWrite(req: QueuedWrite, reason: String) {
+        Log.e(TAG, "Write to ${req.uuid} failed: $reason")
+        req.onResult(false)
+    }
+
+    private fun failAllQueuedWrites(reason: String) {
+        currentWrite = null
+        while (characteristicWriteQueue.isNotEmpty()) {
+            failWrite(characteristicWriteQueue.poll()!!, reason)
+        }
+    }
+
+    /**
      * Write quick reply payload to the iPhone companion app via BLE.
      * Format: "callerName|replyMessage"
      */
@@ -542,6 +709,64 @@ class BleConnectionManager(private val context: Context) {
         clearCharacteristics()
         targetDevice = null
         _connectionState.value = ConnectionState.Idle
+    }
+
+    /**
+     * Link watchdog (protocol §Link watchdog). Runs while the …B5 subscription
+     * is active: sends PING every 60 s; after two consecutive unanswered PINGs
+     * the link is treated as a zombie (silently dead — no disconnect callback,
+     * observed on hardware) and force-reset so the reconnect machinery takes
+     * over. Restarting is idempotent (each B5 subscription re-arms it).
+     */
+    private fun startLinkWatchdog() {
+        scope.launch {
+            watchdogJob?.cancel()
+            pongSinceLastPing = true // grace: a PONG from the HELLO-time PING counts
+            missedPongs = 0
+            watchdogJob = launch {
+                while (isActive) {
+                    delay(PING_INTERVAL_MS)
+                    if (_connectionState.value !is ConnectionState.Connected) break
+                    if (pongSinceLastPing) missedPongs = 0 else missedPongs++
+                    pongSinceLastPing = false
+                    if (missedPongs >= MAX_MISSED_PONGS) {
+                        Log.w(TAG, "Link watchdog: no PONG after $missedPongs pings — forcing reconnect")
+                        forceLinkReset()
+                        break
+                    }
+                    enqueueWrite(
+                        AncsConstants.HEALTH_CONTROL_CHARACTERISTIC_UUID,
+                        byteArrayOf(CMD_PING_BYTE.toByte())
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Zombie-link recovery: a silently dead GATT link never delivers
+     * onDisconnected, so a plain disconnect() goes nowhere (observed on
+     * hardware — the app believed it was connected forever). Do everything
+     * onDisconnected would have done, plus a hard close, then reconnect.
+     * Keeps autoReconnect and the target device; iOS state-restores its app
+     * when we connect again.
+     */
+    fun forceLinkReset() {
+        val g = gatt
+        Log.w(TAG, "Watchdog zombie-link reset: hard teardown + reconnect")
+        try { g?.disconnect() } catch (e: Exception) {
+            Log.w(TAG, "disconnect() during reset: ${e.message}")
+        }
+        try { g?.close() } catch (e: Exception) {
+            Log.w(TAG, "close() during reset: ${e.message}")
+        }
+        gatt = null
+        clearCharacteristics()
+        _connectionState.value = ConnectionState.Disconnected()
+        scope.launch { failAllQueuedWrites("watchdog reset") }
+        if (autoReconnect && targetDevice != null) {
+            scheduleReconnect()
+        }
     }
 
     /**
@@ -622,6 +847,7 @@ class BleConnectionManager(private val context: Context) {
         notificationSourceChar = null
         controlPointChar = null
         dataSourceChar = null
+        isSubscribedToHealthControl = false
         descriptorWriteQueue.clear()
         isWritingDescriptor = false
         ams.reset()
@@ -630,6 +856,8 @@ class BleConnectionManager(private val context: Context) {
     fun destroy() {
         autoReconnect = false
         reconnectJob?.cancel()
+        watchdogJob?.cancel()
+        watchdogJob = null
         gatt?.disconnect()
         gatt?.close()
         gatt = null

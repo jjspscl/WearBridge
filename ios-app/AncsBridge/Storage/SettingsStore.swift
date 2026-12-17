@@ -8,10 +8,37 @@ class SettingsStore: ObservableObject {
         static let autoAdvertise = "autoAdvertise"
         static let pairedDevices = "pairedDevices"
         static let liveCallStatus = "liveCallStatus"
+        static let remoteTriggers = "remoteTriggers"
+        static let watchApps = "watchApps"
+        static let watchAppsFetchedAt = "watchAppsFetchedAt"
     }
 
     @Published var autoAdvertise: Bool {
         didSet { defaults.set(autoAdvertise, forKey: Keys.autoAdvertise) }
+    }
+
+    /// Remote triggers the iPhone can fire on the watch (protocol §Remote
+    /// triggers). Callers push the list to the watch after edits.
+    @Published var remoteTriggers: [RemoteTrigger] {
+        didSet {
+            if let data = try? JSONEncoder().encode(remoteTriggers) {
+                defaults.set(data, forKey: Keys.remoteTriggers)
+            }
+        }
+    }
+
+    /// Last watch app list fetched over BLE (protocol §Watch app list) —
+    /// the picker works offline from this cache. `watchAppsFetchedAt` shows
+    /// its age.
+    @Published var watchApps: [RemoteAppInfo] {
+        didSet {
+            if let data = try? JSONEncoder().encode(watchApps) {
+                defaults.set(data, forKey: Keys.watchApps)
+            }
+        }
+    }
+    @Published var watchAppsFetchedAt: Date? {
+        didSet { defaults.set(watchAppsFetchedAt, forKey: Keys.watchAppsFetchedAt) }
     }
 
     /// When enabled, uses CallKit to monitor phone call state and pushes
@@ -24,6 +51,19 @@ class SettingsStore: ObservableObject {
     init() {
         self.autoAdvertise = defaults.bool(forKey: Keys.autoAdvertise)
         self.liveCallStatus = defaults.bool(forKey: Keys.liveCallStatus)
+        if let data = defaults.data(forKey: Keys.remoteTriggers),
+           let triggers = try? JSONDecoder().decode([RemoteTrigger].self, from: data) {
+            self.remoteTriggers = triggers
+        } else {
+            self.remoteTriggers = []
+        }
+        if let data = defaults.data(forKey: Keys.watchApps),
+           let apps = try? JSONDecoder().decode([RemoteAppInfo].self, from: data) {
+            self.watchApps = apps
+        } else {
+            self.watchApps = []
+        }
+        self.watchAppsFetchedAt = defaults.object(forKey: Keys.watchAppsFetchedAt) as? Date
         // Default to false — discoverability only via Add New Watch flow
         if !defaults.contains(key: Keys.autoAdvertise) {
             self.autoAdvertise = false

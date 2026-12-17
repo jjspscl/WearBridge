@@ -1,4 +1,5 @@
 plugins {
+    id("com.google.devtools.ksp")
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -6,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.wearos.ancsbridge"
-    compileSdk = 35
+    compileSdk = 36 // connect-client 1.1.0 requires compiling against API 36+
 
     defaultConfig {
         applicationId = "com.wearos.ancsbridge"
@@ -24,6 +25,12 @@ android {
                 "proguard-rules.pro"
             )
         }
+    }
+
+    testOptions {
+        // Pure-JVM unit tests: android.util.Log calls become no-ops instead of
+        // throwing "not mocked" (upstream's DataSourceAssembler tests hit Log.d).
+        unitTests.isReturnDefaultValues = true
     }
 
     compileOptions {
@@ -46,6 +53,9 @@ android {
 }
 
 dependencies {
+    implementation("androidx.room:room-runtime:2.6.1")
+    implementation("androidx.room:room-ktx:2.6.1")
+    ksp("androidx.room:room-compiler:2.6.1")
     // Wear OS
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
     // Ongoing activity chip on the watch face for a call in progress
@@ -72,9 +82,17 @@ dependencies {
 
     // Room
 
+    // Health bridge: passive HR/steps (Health Services) + sleep/workouts (Health Connect)
+    implementation("androidx.health:health-services-client:1.1.0")
+    implementation("androidx.health.connect:connect-client:1.1.0")
+    // health-services-client declares guava runtime-scope only; referencing
+    // ListenableFuture return types (clearPassiveListenerCallbackAsync) needs it
+    // on the compile classpath. Version matches the health-services POM.
+    implementation("com.google.guava:guava:32.0.1-android")
+
     // Coroutines
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
 
     // Media3 session — exposes the iPhone's playback (AMS) to the watch's media controls
     implementation("androidx.media3:media3-session:1.5.1")
@@ -84,5 +102,5 @@ dependencies {
 
     // Testing
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }
