@@ -1,12 +1,25 @@
-> **Galaxy health development branch** • Start with [HANDOFF.md](HANDOFF.md) for builds, changes and limitations. The upstream instructions below describe the original notification app. Health sync requires the companion from this branch.
-
 <p align="center">
   <img src="master-docs/AppleToWearOS/icon-light.png" width="120" alt="WearBridge icon" />
 </p>
 
 # WearBridge
 
-Mirror iPhone notifications to Wear OS watches over Bluetooth Low Energy using Apple's ANCS (Apple Notification Center Service) protocol. Fully local — no cloud relay, no companion phone app required.
+WearBridge mirrors iPhone notifications to a stock Wear OS watch over Bluetooth Low Energy. Notifications and music controls can work without the companion app. **Apple Health sync requires the iPhone companion and watch APK built from the same revision.**
+
+## Galaxy Watch4 and Apple Health
+
+WearBridge runs on a watch that has already completed Samsung setup. Initial Galaxy Watch4 setup requires a compatible Android phone. Keep the stock firmware; no root or factory reset is needed for WearBridge.
+
+| Data | Source and limits |
+|---|---|
+| Steps, flights climbed, distance | Wear OS Health Services, subject to watch capabilities and activity permission. Passive distance maps to walking/running. |
+| Heart rate | Passive samples require foreground and background sensor permission. The watch accepts at most one sample per five minutes during a run. |
+| Sleep and workouts | Experimental. Requires a Health Connect provider and accessible records on the watch. Availability of Samsung Health history is unverified. Only measured sleep stages, active energy and already accessible routes are imported. |
+| Battery | Displayed in the companion app only. |
+
+The watch buffers records in Room. The iPhone acknowledges saved IDs individually; the watch prunes records older than 14 days on startup. Daily counters establish a new baseline after restart or midnight, so activity during downtime can be missed. See the [BLE protocol](docs/health/health-ble-protocol.md) and [verification status](HANDOFF.md#validation-status).
+
+**Device testing:** The debug app launched and its service ran on a Galaxy Watch4 with Android API 36. End-to-end iPhone pairing and HealthKit saves still need physical testing. A connected status alone does not confirm a save.
 
 ```
 iPhone (iOS 26)                       Wear OS Watch
@@ -35,7 +48,7 @@ iPhone (iOS 26)                       Wear OS Watch
 - **No cloud dependency** — everything runs over local BLE
 - **iOS companion app** — single-screen status UI with auto-detection of connected watches, "How it Works" explainer, and iOS 26 icon theming
 
-## Tested Hardware
+## Upstream notification testing
 
 | Device | Role |
 |--------|------|
@@ -61,14 +74,16 @@ ANCS is a system-level BLE service built into iOS. Any bonded BLE accessory can 
 │   └── app/src/main/java/com/wearos/ancsbridge/
 │       ├── ble/         # BLE scanning, connection, GATT callbacks
 │       ├── ancs/        # ANCS protocol, service, Telecom ConnectionService
+│       ├── health/      # Health Services, Health Connect, Room and BLE transfer
 │       ├── model/       # Data classes
 │       ├── ui/          # Compose UI + Material Icons (main, call screen)
 │       └── viewmodel/   # ViewModel
 │
-├── ios-app/             # iOS companion app (Swift, optional)
+├── ios-app/             # iOS companion app (Swift, required for health sync)
 │   └── AncsBridge/
 │       ├── BLE/         # Peripheral + Central manager, watch detection
-│       ├── Views/       # Single-screen status UI, How it Works
+│       ├── Health/      # Decoder, HealthKit writes and saved-ID tracking
+│       ├── Views/       # Status, settings and watch triggers
 │       └── ViewModels/  # BLE view model
 │
 └── master-docs/         # Research notes and ANCS spec references
@@ -76,41 +91,55 @@ ANCS is a system-level BLE service built into iOS. Any bonded BLE accessory can 
 
 ## Build
 
+### Local validation
+
+From the repository root, run `python3 scripts/check.py` for offline checks. On macOS with JDK 17, Android SDK platform 36, full Xcode and an iOS 26+ iPhone simulator, run `bash scripts/test-mac.sh` for both native suites and the debug APK. This does not install to physical devices.
+
 ### Prebuilt from CI
 
-Every push to `main` and every pull request is built by [GitHub Actions](https://github.com/k97/WearBridge/actions/workflows/ci.yml). Open a green run and download from **Artifacts**:
+If GitHub Actions is enabled on your fork, open a successful [CI workflow](.github/workflows/ci.yml) run for the desired revision and download from **Artifacts**:
 
 - `WearBridge-wearos-debug-apk`: install with `adb install -r app-debug.apk`
-- `WearBridge-ios-unsigned-ipa`: unsigned, so re-sign it with your own Apple ID in a sideloading tool (AltStore, SideStore, Sideloadly)
+- `WearBridge-ios-unsigned-ipa`: requires signing and provisioning with the HealthKit entitlement for health sync
 
 Artifacts are kept for 14 days.
 
 ### Wear OS App
 
-Needs JDK 17 and the Android SDK (platform 35).
+Needs JDK 17 and Android SDK platform 36. The app targets API 35 and requires Wear OS 4+ (API 33+).
 
 ```bash
 cd wearos-app
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-Install on watch via ADB:
+### Install over Wi-Fi on Galaxy Watch4
+
+1. Connect the watch and computer to the same trusted Wi-Fi network. Install Android SDK Platform-Tools on the computer.
+2. On the watch, go to **Settings → About watch → Software information** and tap **Software version** repeatedly until Developer options appear.
+3. Enable **ADB debugging** and **Wireless debugging** under **Settings → Developer options**. Select **Pair new device** and use its address and pairing port. Enter the pairing code at the terminal prompt.
+4. Return to the main **Wireless debugging** screen for the **connection port**, which usually differs from the pairing port. Substitute the displayed values below. Run the install from `wearos-app/`.
 
 ```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb pair WATCH_IP:PAIRING_PORT
+adb connect WATCH_IP:CONNECTION_PORT
+adb devices
+adb -s WATCH_IP:CONNECTION_PORT install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-### iOS Companion App (Optional)
+Use the watch's exact `adb devices` entry after `-s` if it differs. Disable wireless debugging when finished. [Samsung's illustrated setup guide](https://developer.samsung.com/health/sensor/guide/connect-watch.html) covers variations across One UI versions.
 
-Open `ios-app/AncsBridge.xcodeproj` in Xcode and build. The companion app provides pairing status UI but is **not required** — ANCS works without it once the watch is bonded.
+### iPhone companion
+
+Open `ios-app/AncsBridge.xcodeproj` in Xcode. Select a signing team, unique bundle ID and a physical iPhone running iOS 26+. Verify that provisioning includes HealthKit, then build and run. Keep local signing settings out of commits.
 
 ## Setup
 
-1. Install the APK on your Wear OS watch
-2. Open the app and tap **Scan**
-3. Select your iPhone from the device list
-4. Accept the Bluetooth pairing dialog on the iPhone
-5. Notifications will start mirroring automatically
+1. Open WearBridge on the watch and grant **Nearby devices** and **Notifications**. Choose optional activity and sensor permissions for the metrics you want.
+2. On iPhone, open the companion's add-watch screen and wait for **iPhone is discoverable**. Choose HealthKit write permissions per metric.
+3. On the watch, tap **Pair New Device → Start Scanning**. The app attempts to connect automatically. Pair one watch at a time.
+4. Accept the Bluetooth pairing prompt on iPhone. Enable **Share System Notifications** for the watch in Bluetooth settings if offered.
+5. To verify health sync, check the sample's source, units and time in Apple Health.
 
 ### Pairing without the companion app
 
@@ -134,14 +163,14 @@ Unknown apps fall back to category-based icons (phone for calls, envelope for em
 ## Roadmap
 
 - [x] **Incoming Call Overlay** — Telecom ConnectionService integration for system-level call UI
-- [x] **Quick Reply UI** — 3 preset messages on decline (UI ready, BLE transport pending)
+- [x] **Quick Reply UI** — 3 preset messages on decline
 - [x] **Vibration Tuning** — Category-aware haptics via direct Vibrator API (50ms messages, double-tap calls)
 - [x] **Notification Icons** — 37 padded Material Design icons + Lucide call icons
 - [x] **WhatsApp Call Detection** — Heuristic detection of VoIP calls from WhatsApp/FaceTime
 - [x] **Quick Reply BLE Transport** — Decline-with-message text sent to the iOS companion over a custom BLE characteristic
 - [ ] **App Icon Support** — Expand to full-color Play Store PNGs as `largeIcon`
 - [ ] **Multi-Device Pairing** — Support switching between multiple Wear OS watches
-- [ ] **Health Data Bridge** — Transfer Wear OS health/fitness data to iPhone via BLE + HealthKit
+- [ ] **Health Data Bridge** — Validate real HealthKit saves, duplicate prevention, reconnects and battery usage on paired hardware
 
 ## Contributing
 

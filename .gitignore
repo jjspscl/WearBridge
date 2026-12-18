@@ -17,6 +17,10 @@
 # Claude Code
 .claude/
 
+# Local model and provider preferences
+/opencode.jsonc
+/.opencode/node_modules/
+
 # Gradle
 .gradle/
 build/
@@ -41,6 +45,12 @@ ios-app/build/
 ios-app/DerivedData/
 DerivedData/
 *.xcuserdata
+xcuserdata/
+*.mobileprovision
+*.p12
+*.jks
+*.keystore
+*.ipa
 *.xcworkspace/xcuserdata/
 *.xcuserstate
 *.moved-aside
