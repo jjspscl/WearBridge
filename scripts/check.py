@@ -10,6 +10,30 @@ for path in root.rglob('*'):
     if path.suffix == '.xml': ET.parse(path)
 assert plistlib.loads(read('AncsBridge.entitlements').encode())['com.apple.developer.healthkit']
 assert plistlib.loads(read('Info-Generated.plist').encode())['NSHealthUpdateUsageDescription']
+# The extension reads a single status file. Both plists and both provisioning
+# entitlements must expand to the same App Group for any local bundle ID.
+group = 'group.$(WEARBRIDGE_BUNDLE_ID)'
+for target, info in [('AncsBridge', 'Info-Generated.plist'), ('WatchStatus', 'Info.plist')]:
+    folder = root / 'ios-app' / target
+    assert plistlib.loads((folder / info).read_bytes())['WearBridgeWidgetGroup'] == group
+    entitlements = plistlib.loads((folder / f'{target}.entitlements').read_bytes())
+    assert entitlements['com.apple.security.application-groups'] == [group]
+    assert read('project.pbxproj').count(f'CODE_SIGN_ENTITLEMENTS = {target}/{target}.entitlements;') == 2
+    assert f'CODE_SIGN_ENTITLEMENTS: {target}/{target}.entitlements' in read('project.yml')
+
+android = '{http://schemas.android.com/apk/res/android}'
+manifest = ET.parse(root / 'wearos-app/app/src/main/AndroidManifest.xml')
+services = {s.get(android + 'name'): s for s in manifest.findall('application/service')}
+for kind, names in [('Tile', ['Camera', 'FindPhone', 'DeviceStatus', 'Tools']),
+                    ('Complication', ['Camera', 'FindPhone', 'Battery', 'Connection', 'Sync', 'Tools'])]:
+    for name in names:
+        service = services[f'.tools.{name}{kind}Service']
+        assert service.get(android + 'exported') == 'true'
+        assert service.get(android + 'permission') == f'com.google.android.wearable.permission.BIND_{kind.upper()}_PROVIDER'
+        if kind == 'Complication':
+            metadata = {m.get(android + 'name'): m.get(android + 'value') for m in service.findall('meta-data')}
+            assert metadata['android.support.wearable.complications.SUPPORTED_TYPES'] == 'SHORT_TEXT'
+            assert metadata['android.support.wearable.complications.UPDATE_PERIOD_SECONDS'] == ('300' if name in ('Battery', 'Connection') else '0')
 for key,tag in [('steps',2),('floors',9),('distanceCm',10)]:
     cls=key[0].upper()+key[1:]
     assert f'TYPE_{key.upper()} = {tag}\n' in read('HealthTlv.kt')
@@ -21,4 +45,4 @@ for key,tag in [('steps',2),('floors',9),('distanceCm',10)]:
     assert f'record(&w, type: {tag}, id: 7)' in read('HealthTLVTests.swift')
 for path in (root/'ios-app').rglob('*.swift'):
     if 'DerivedData' not in path.parts: assert path.name+' in Sources' in read('project.pbxproj'),path
-print('Static checks passed for XML, HealthKit metadata, Xcode sources, merge markers and activity record mappings.')
+print('Static checks passed for XML, HealthKit metadata, widgets, Tiles, complications, Xcode sources, merge markers and activity record mappings.')

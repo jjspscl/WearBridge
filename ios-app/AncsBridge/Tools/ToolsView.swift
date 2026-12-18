@@ -10,15 +10,21 @@ struct ToolsView: View {
     @State private var confirmRevoke = false
     @State private var message: String?
 
-    init(tools: CompanionTools) {
+    let focus: BridgeDestination
+    let navigationRequest: UUID
+
+    init(tools: CompanionTools, focus: BridgeDestination, navigationRequest: UUID) {
+        self.focus = focus
+        self.navigationRequest = navigationRequest
         _tools = ObservedObject(wrappedValue: tools)
         _camera = ObservedObject(wrappedValue: tools.camera)
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         Form {
             Section("Status") {
-                Text(tools.statusText)
+                Text(tools.statusText).id(BridgeDestination.tools)
             }
 
             trustSection
@@ -30,17 +36,18 @@ struct ToolsView: View {
             } header: {
                 Text("Permissions")
             } footer: {
-                Text("Camera works only while the camera screen is open and visible.")
+                Text("Keep the camera screen visible. Silent video also requires turning on Allow video each time you open the preview.")
             }
             .disabled(tools.trustedPeer == nil)
 
             Section {
-                Text(camera.isPreviewOpen ? "Camera open" : "Camera closed")
+                Text(camera.isPreviewOpen ? "Camera open" : camera.isBusy ? "Finishing camera request…" : "Camera closed")
+                    .id(BridgeDestination.camera)
                 if camera.isPreviewOpen {
                     Button("Close camera", role: .destructive) { camera.close() }
                 } else {
                     Button("Open camera") { camera.open() }
-                        .disabled(!(tools.sessionTrusted && tools.grants.camera))
+                        .disabled(!tools.sessionTrusted || !tools.grants.camera || camera.isBusy)
                 }
             } header: {
                 Text("Camera")
@@ -65,10 +72,11 @@ struct ToolsView: View {
 
             Section {
                 if tools.ringing || tools.findingWatch {
-                    Button("Stop", role: .destructive) { tools.stopRinging() }
+                    Button("Stop", role: .destructive) { tools.stopRinging() }.id(BridgeDestination.find)
                 } else {
                     Button("Find watch") { tools.findWatch() }
                         .disabled(!tools.canFindWatch)
+                        .id(BridgeDestination.find)
                 }
                 if tools.captureActive {
                     Button("Cancel capture", role: .destructive) { tools.cancelCapture() }
@@ -82,6 +90,11 @@ struct ToolsView: View {
             if let message = message {
                 Section { Text(message) }
             }
+        }
+        .task(id: navigationRequest) {
+            await Task.yield()
+            if !Task.isCancelled { proxy.scrollTo(focus, anchor: .center) }
+        }
         }
         .fullScreenCover(isPresented: Binding(
             get: { camera.isPreviewOpen },
@@ -123,7 +136,7 @@ struct ToolsView: View {
                 Text(code)
                     .font(.system(.title2, design: .monospaced))
                 if tools.pendingReplacesTrust {
-                    Text("This replaces the current trusted watch.")
+                    Text("Check the code before switching to this watch. Its permissions are separate.")
                         .font(.footnote)
                 }
                 Button("Confirm") { tools.confirmPendingPeer() }
@@ -150,6 +163,7 @@ struct ToolsView: View {
 /// Full-screen camera with live preview, flip, cancel and status. Closing stops the session.
 struct ToolCameraScreen: View {
     @ObservedObject var camera: ToolCameraController
+    @State private var recordingBegan: Date?
 
     var body: some View {
         ZStack {
@@ -165,22 +179,67 @@ struct ToolCameraScreen: View {
                     .frame(maxWidth: .infinity)
                     .background(.black.opacity(0.6))
                 Spacer()
-                HStack(spacing: 16) {
-                    Button("Flip") { camera.flip() }
-                        .disabled(!camera.isPreviewRunning || camera.isBusy)
-                    if camera.isBusy {
-                        Button("Cancel capture") { camera.cancel() }
-                    }
+                if camera.countdownSeconds > 0 {
+                    Text("\(camera.countdownSeconds)")
+                        .font(.system(size: 80, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.white).shadow(radius: 6)
+                        .accessibilityLabel("Photo in \(camera.countdownSeconds) seconds")
                     Spacer()
-                    Button("Close") { camera.close() }
+                }
+                VStack(spacing: 12) {
+                    if camera.isRecording {
+                        HStack {
+                            Label("Recording · no audio", systemImage: "record.circle.fill").foregroundStyle(.red)
+                            if let began = recordingBegan { Text(began, style: .timer).monospacedDigit() }
+                        }
+                        Button("Stop and save video") { camera.stopVideo { _ in } }
+                            .tint(.red)
+                    } else if camera.isReady && !camera.isBusy {
+                        if camera.videoSupported {
+                            Toggle("Allow video · silent, up to 60s", isOn: Binding(
+                                get: { camera.videoArmed }, set: camera.setVideoArmed))
+                        }
+                        ViewThatFits(in: .horizontal) {
+                            HStack { lensButtons }
+                            VStack { lensButtons }
+                        }
+                    }
+                    HStack {
+                        if camera.canCancelPhoto {
+                            Button("Cancel capture") { camera.cancel() }
+                        }
+                        Spacer()
+                        Button(camera.isRecording ? "Discard and close" : "Close") { camera.close() }
+                            .tint(.gray)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
-                .padding()
+                .foregroundStyle(.white)
+                .padding().background(.black.opacity(0.75))
             }
+        }
+        .onChange(of: camera.isRecording) { _, recording in recordingBegan = recording ? Date() : nil }
+        .onDisappear { camera.close() }
+    }
+
+    @ViewBuilder private var lensButtons: some View {
+        Button("Flip") { camera.flip() }
+        if camera.maxZoom > 1 {
+            Menu("Zoom \(camera.zoom)×") {
+                ForEach(1...camera.maxZoom, id: \.self) { factor in
+                    Button("\(factor)×") { camera.setZoom(factor) { _ in } }
+                }
+            }
+        }
+        if camera.flashSupported {
+            Button(camera.flashOn ? "Flash on" : "Flash off") { _ = camera.setFlash(!camera.flashOn) }
         }
     }
 
     private var statusText: String {
+        if camera.isRecording { return "Keep this preview open. Closing discards the recording." }
+        if camera.isSavingVideo { return "Finishing video. Keep the camera open until Photos confirms the save." }
+        if camera.countdownSeconds > 0 { return "Photo countdown" }
         if let message = camera.statusMessage { return message }
         if camera.isBusy { return "Capturing for watch…" }
         if camera.isReady { return "Ready. The watch can capture while this screen is open." }

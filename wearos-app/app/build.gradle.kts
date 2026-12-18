@@ -13,8 +13,8 @@ android {
         applicationId = "com.wearos.ancsbridge"
         minSdk = 33 // Wear OS 4
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "2.0.0"
     }
 
     buildTypes {
@@ -46,6 +46,12 @@ android {
         compose = true
     }
 
+}
+
+// The shared vectors live outside src/test. Include them in Gradle's test cache key.
+tasks.withType<Test>().configureEach {
+    inputs.file(rootProject.file("../docs/health/fixtures/wire-v2.json"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 dependencies {

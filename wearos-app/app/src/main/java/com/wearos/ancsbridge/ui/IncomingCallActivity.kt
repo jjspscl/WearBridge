@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -81,6 +82,7 @@ class IncomingCallActivity : ComponentActivity() {
     /** true = call was answered on iPhone, show "Active on iPhone" UI */
     private var callAnsweredOnPhone = mutableStateOf(false)
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val replyStore by lazy { CallReplyStore(applicationContext) }
 
     private val callEndedReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -145,7 +147,7 @@ class IncomingCallActivity : ComponentActivity() {
                 } else if (showReplies) {
                     QuickReplyScreen(
                         callerName = callerName,
-                        replies = QUICK_REPLIES,
+                        replies = remember(showReplies) { replyStore.load() },
                         onReplySelected = { reply ->
                             declineWithMessage(reply)
                         },
@@ -370,8 +372,7 @@ fun QuickReplyScreen(
                 Text(
                     text = reply,
                     fontSize = 13.sp,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1
+                    textAlign = TextAlign.Center
                 )
             }
         }

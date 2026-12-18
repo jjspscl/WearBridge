@@ -15,6 +15,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         private const val TAG = "NotifActionReceiver"
         const val ACTION_POSITIVE = "com.wearos.ancsbridge.ACTION_POSITIVE"
         const val ACTION_NEGATIVE = "com.wearos.ancsbridge.ACTION_NEGATIVE"
+        const val ACTION_LOCAL_DISMISS = "com.wearos.ancsbridge.LOCAL_DISMISS"
         const val EXTRA_NOTIFICATION_UID = "notification_uid"
 
         /**
@@ -35,6 +36,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
             return
         }
 
+        if (intent.action == ACTION_LOCAL_DISMISS) {
+            // A swipe only updates local grouping. Never start a service or write ANCS.
+            AncsService.onLocalDismiss(uid)
+            return
+        }
         val actionId = when (intent.action) {
             ACTION_POSITIVE -> 0
             ACTION_NEGATIVE -> 1

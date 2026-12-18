@@ -12,6 +12,23 @@ enum ToolOp: UInt8 {
     case stop = 8
     case contact = 9
     case clear = 10
+    case cameraState = 16
+    case countdown = 17
+    case zoom = 18
+    case flash = 19
+    case videoStart = 20
+    case videoStop = 21
+}
+
+/// Optional camera extensions have their own state frame so v1 watches can
+/// continue decoding the original five-bit trust and permission mask.
+struct CameraStateMask: OptionSet {
+    let rawValue: UInt8
+    static let videoArmed = CameraStateMask(rawValue: 1)
+    static let recording = CameraStateMask(rawValue: 2)
+    static let flashSupported = CameraStateMask(rawValue: 4)
+    static let flashOn = CameraStateMask(rawValue: 8)
+    static let busy = CameraStateMask(rawValue: 16)
 }
 
 /// RESULT payload byte.

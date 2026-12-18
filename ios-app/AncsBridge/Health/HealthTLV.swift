@@ -80,6 +80,8 @@ enum HealthControlCommand: UInt8 {
     case triggerResult = 8    // watch → iOS: execution outcome
     case appListReq = 9       // iOS → watch: request the launchable-app list
     case appList = 10         // watch → iOS: one paged chunk of that list
+    case caps = 11            // watch → iOS: capability advertisement (11 bytes)
+    case capsReply = 12       // iOS → watch: negotiated capability answer (11 bytes)
 }
 
 enum HealthControlMessage {
@@ -93,6 +95,42 @@ enum HealthControlMessage {
     case triggerResult(index: UInt8, result: UInt8)
     case appListReq
     case appList(chunkIndex: UInt8, isFinal: Bool, entries: [RemoteAppInfo])
+    case caps(version: UInt16, recordCaps: UInt32, featureCaps: UInt32)
+    case capsReply(version: UInt16, recordCaps: UInt32, featureCaps: UInt32)
+}
+
+/// Version negotiation for the health control channel (protocol §Capabilities).
+/// `recordCaps` bit N-1 advertises record tag N. Tag 4 (SLEEP_SUMMARY) is never
+/// imported, so its bit is excluded from the supported mask.
+enum HealthCapabilities {
+    /// Protocol version this iOS build negotiates. Peers on other versions
+    /// (including legacy builds that never send CAPS) keep the legacy behaviour.
+    static let protocolVersion: UInt16 = 2
+    /// Tags 1-3, 5-7 and 8-10 are supported; tag 4 is excluded.
+    static let supportedRecordCaps: UInt32 = 0x3F7
+    /// Tags 5-7 (workout header, HR stream, GPS) must be all present or all absent.
+    static let workoutGroupMask: UInt32 = (1 << 4) | (1 << 5) | (1 << 6)
+
+    static func bit(forTag tag: UInt8) -> UInt32 {
+        UInt32(1) << UInt32(tag - 1)
+    }
+
+    /// Intersects the peer's advertised mask with the supported mask and drops
+    /// a partial workout group (tags 5-7 are all-or-none).
+    static func negotiate(recordCaps: UInt32) -> UInt32 {
+        var mask = recordCaps & supportedRecordCaps
+        let group = mask & workoutGroupMask
+        if group != 0 && group != workoutGroupMask {
+            mask &= ~workoutGroupMask
+        }
+        return mask
+    }
+
+    /// True when a record of this type may be imported under the negotiated mask.
+    /// No exception for battery: an unnegotiated battery record is not ACKed.
+    static func allowsImport(_ type: HealthRecordType, mask: UInt32) -> Bool {
+        mask & bit(forTag: type.rawValue) != 0
+    }
 }
 
 /// One stored remote trigger (protocol §Remote triggers). `index` is the
@@ -454,6 +492,16 @@ enum HealthControlCodec {
                 w.writeUTF8(app.label)
                 w.writeU8(app.standalone ? 1 : 0)
             }
+        case .caps(let version, let recordCaps, let featureCaps),
+             .capsReply(let version, let recordCaps, let featureCaps):
+            if case .caps = message {
+                w.writeU8(HealthControlCommand.caps.rawValue)
+            } else {
+                w.writeU8(HealthControlCommand.capsReply.rawValue)
+            }
+            w.writeU16(version)
+            w.writeU32(recordCaps)
+            w.writeU32(featureCaps)
         }
         return w.data
     }
@@ -528,6 +576,17 @@ enum HealthControlCodec {
                 entries.append(RemoteAppInfo(packageName: pkg, label: label, standalone: standaloneRaw == 1))
             }
             return .appList(chunkIndex: chunkIndex, isFinal: finalRaw == 1, entries: entries)
+        case .caps:
+            // Strict: exactly u16 version + u32 recordCaps + u32 featureCaps (11 bytes total).
+            let version = try r.readU16()
+            let recordCaps = try r.readU32()
+            let featureCaps = try r.readU32()
+            return .caps(version: version, recordCaps: recordCaps, featureCaps: featureCaps)
+        case .capsReply:
+            let version = try r.readU16()
+            let recordCaps = try r.readU32()
+            let featureCaps = try r.readU32()
+            return .capsReply(version: version, recordCaps: recordCaps, featureCaps: featureCaps)
         }
     }
 }

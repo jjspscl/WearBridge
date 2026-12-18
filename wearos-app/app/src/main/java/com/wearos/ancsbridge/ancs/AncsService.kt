@@ -38,6 +38,7 @@ import com.wearos.ancsbridge.model.ConnectionState
 import com.wearos.ancsbridge.ui.ActiveCallActivity
 import com.wearos.ancsbridge.ui.IncomingCallActivity
 import com.wearos.ancsbridge.ui.MainActivity
+import com.wearos.ancsbridge.tools.ToolsPages
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +82,27 @@ class AncsService : Service() {
         const val EXTRA_QUICK_REPLY_TEXT = "quick_reply_text"
         const val NOTIFICATION_ID_CALL = 999
         private const val MAX_ACTIVE_NOTIFICATIONS = 20 // Android limit is 25; keep headroom
+        private const val GROUP_SUMMARY_ID = 998
+        private var localDismiss: ((Int) -> Unit)? = null
+        fun onLocalDismiss(uid: Long) { localDismiss?.invoke(notificationIdForUid(uid)) }
+        private fun notificationIdForUid(uid: Long): Int = (NOTIFICATION_ID_BASE + (uid % 500_000)).toInt()
+
+        /** Remove prior previews locally, even when the posting service has restarted. */
+        fun clearPreviews(manager: NotificationManager, appId: String? = null) {
+            for (card in manager.activeNotifications) {
+                val notification = card.notification
+                if (notification.category == Notification.CATEGORY_CALL ||
+                    notification.category == Notification.CATEGORY_MISSED_CALL) continue
+                if (appId != null && notification.extras.getString("wearbridge.app") != appId) continue
+                if (card.id == GROUP_SUMMARY_ID && card.tag?.startsWith("ancs_app_") == true) {
+                    manager.cancel(card.tag, card.id)
+                } else if (card.tag == null && card.id >= NOTIFICATION_ID_BASE &&
+                    notification.group?.startsWith("ancs_") == true) {
+                    manager.cancel(card.id)
+                    localDismiss?.invoke(card.id)
+                }
+            }
+        }
 
         // ReconnectMode.ADVERTISE: some watches restart Bluetooth without a STATE_CHANGED
         // broadcast (OnePlus Watch 2's co-processor handover), silently dropping the
@@ -93,6 +115,13 @@ class AncsService : Service() {
         val sharedConnectionState: StateFlow<ConnectionState> = _sharedConnectionState.asStateFlow()
         private val _healthMtuBlocked = MutableStateFlow(false)
         val healthMtuBlocked = _healthMtuBlocked.asStateFlow()
+        private val _healthControlReady = MutableStateFlow(false)
+        /** True while the B5 health control subscription is live (negotiation may proceed). */
+        val healthControlReady: StateFlow<Boolean> = _healthControlReady.asStateFlow()
+        @Volatile private var healthSyncRequester: (() -> Boolean)? = null
+
+        /** Sync Now: false when no live health session exists. Main-thread only. */
+        fun requestHealthSync(): Boolean = healthSyncRequester?.invoke() ?: false
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -114,7 +143,7 @@ class AncsService : Service() {
     private val redeliveryFilter = RedeliveryFilter()
 
     // Track active notification IDs in posting order (oldest first) for auto-cleanup
-    private val activeNotificationIds = ArrayDeque<Int>()
+    private val activeNotificationIds = AlertIndex(MAX_ACTIVE_NOTIFICATIONS)
     private val pendingActions = mutableSetOf<Long>()
 
     // Vibration cooldown — don't vibrate more than once every 3 seconds
@@ -144,6 +173,7 @@ class AncsService : Service() {
         notificationManager = getSystemService(NotificationManager::class.java)
         vibrator = getSystemService(Vibrator::class.java)
         NotificationSettingsStore.init(this)
+        localDismiss = { id -> activeNotificationIds.remove(id, ::cancelSummary) }
 
         // Register bond state receiver
         registerReceiver(connectionManager.bondStateReceiver, BondStateReceiver.intentFilter)
@@ -186,6 +216,10 @@ class AncsService : Service() {
             _healthMtuBlocked.value = it
         }
         healthSyncManager.start()
+        healthSyncRequester = { healthSyncManager.requestSync() }
+        scope.launch {
+            connectionManager.healthControlReady.collect { _healthControlReady.value = it }
+        }
         healthCollector = HealthServicesCollector(this, healthDao, scope) {
             healthSyncManager.onRecordsAvailable()
         }
@@ -203,7 +237,11 @@ class AncsService : Service() {
         scope.launch {
             connectionManager.connectionState.collectLatest { state ->
                 // Publish to shared flow so ViewModel can observe
+                val previous = _sharedConnectionState.value
                 _sharedConnectionState.value = state
+                if (ToolsPages.linkLabel(previous) != ToolsPages.linkLabel(state)) {
+                    ToolsPages.refreshStatus(this@AncsService, battery = false)
+                }
                 // Notification history is session-only: drop it when the link goes down
                 if (state is ConnectionState.Disconnected || state is ConnectionState.Error) {
                     NotificationSettingsStore.setHistoryEnabled(false)
@@ -299,10 +337,7 @@ class AncsService : Service() {
             }
             ACTION_CLEAR_ALL -> {
                 Log.i(TAG, "Clearing all notifications (${activeNotificationIds.size} tracked)")
-                activeNotificationIds.forEach { id ->
-                    notificationManager.cancel(id)
-                }
-                activeNotificationIds.clear()
+                activeNotificationIds.clear(notificationManager::cancel, ::cancelSummary)
                 notificationManager.cancel(NOTIFICATION_ID_CALL)
             }
             ACTION_STOP -> {
@@ -318,7 +353,10 @@ class AncsService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        localDismiss = null
         super.onDestroy()
+        healthSyncRequester = null
+        _healthControlReady.value = false
         try {
             unregisterReceiver(connectionManager.bondStateReceiver)
         } catch (_: IllegalArgumentException) { }
@@ -333,6 +371,8 @@ class AncsService : Service() {
         advertiser.close()
         attributeRequestQueue.close()
         scope.cancel()
+        _sharedConnectionState.value = ConnectionState.Idle
+        ToolsPages.refreshStatus(this, battery = false)
     }
 
     /**
@@ -503,7 +543,7 @@ class AncsService : Service() {
                 // Cancel the Android notification and remove from tracking
                 val removedId = notificationIdForUid(event.notificationUid)
                 notificationManager.cancel(removedId)
-                activeNotificationIds.remove(removedId)
+                activeNotificationIds.remove(removedId, ::cancelSummary)
                 if (event.notificationUid == ongoingCallUid) {
                     Log.i(TAG, "Call in progress ended uid=${event.notificationUid}")
                     clearOngoingCall()
@@ -654,12 +694,21 @@ class AncsService : Service() {
         }
 
         // Per-app Allow / Silent / Block. Calls were handled above and are never filtered here.
+        val settings = NotificationSettingsStore.state.value
+        val appId = notification.appIdentifier
+        val now = System.currentTimeMillis()
+        val minute = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalTime().toSecondOfDay() / 60
         val decision = NotificationPolicy.decide(
-            mode = NotificationSettingsStore.modeFor(notification.appIdentifier),
+            mode = settings.modes[appId] ?: AppAlertMode.ALLOW,
             ancsSilentFlag = NotificationPolicy.isAncsSilent(notification.eventFlags),
-            categoryId = notification.categoryId
+            categoryId = notification.categoryId,
+            quiet = settings.quietHours.contains(minute), favorite = appId in settings.favorites,
+            mutedUntil = settings.mutedUntil[appId] ?: 0L, now = now
         )
         if (!decision.display) {
+            val blockedId = notificationIdForUid(notification.uid)
+            notificationManager.cancel(blockedId)
+            activeNotificationIds.remove(blockedId, ::cancelSummary)
             Log.d(TAG, "Blocked by app setting uid=${notification.uid}")
             return
         }
@@ -669,18 +718,25 @@ class AncsService : Service() {
 
         // Route alarm/timer apps to the schedule channel regardless of ANCS category
         val alarmApps = setOf("com.apple.mobiletimer", "com.apple.reminders", "com.apple.mobilecal")
-        val channelId = if (notification.appIdentifier in alarmApps) {
+        val baseChannel = if (notification.appIdentifier in alarmApps) {
             AncsApplication.CHANNEL_SCHEDULE
         } else {
             AncsApplication.channelForCategory(notification.categoryId)
         }
+        val isCall = NotificationPolicy.isCallCategory(notification.categoryId)
+        val haptic = if (isCall || decision.silent) AppHaptic.DEFAULT else settings.haptics[appId] ?: AppHaptic.DEFAULT
+        val channelId = AncsApplication.hapticChannel(notificationManager, baseChannel, haptic)
+        val group = if (settings.grouped && !isCall && appId.isNotBlank()) {
+            "ancs_app_${java.util.UUID.nameUUIDFromBytes(appId.toByteArray())}"
+        } else null
         val iconResId = AppIconMapper.getIconResId(notification.appIdentifier, notification.categoryId)
         val notifId = notificationIdForUid(notification.uid)
 
         val contentIntent = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
+            this, notifId,
+            Intent(this, MainActivity::class.java).setAction(NotificationActionReceiver.ACTION_LOCAL_DISMISS)
+                .putExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_UID, notification.uid),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
         // Layout: contentTitle = sender, contentText = message preview, subText = app name
@@ -691,6 +747,7 @@ class AncsService : Service() {
 
         val builder = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(iconResId)
+            .addExtras(android.os.Bundle().apply { putString("wearbridge.app", appId) })
             .setContentTitle(senderName)
             .setContentText(messagePreview)
             .setSubText(appName ?: notification.appIdentifier)
@@ -701,11 +758,12 @@ class AncsService : Service() {
             .setContentIntent(contentIntent)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(androidCategory(notification.categoryId))
-            // Each notification gets a unique group key to prevent Android's auto-grouping.
-            // Auto-grouping adds SILENT flag via GROUP_ALERT_SUMMARY which kills
-            // heads-up overlays, vibration, and sound on ALL child notifications.
-            .setGroup("ancs_${notification.uid}")
-            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_ALL)
+            // Preserve distinct keys by default. In grouped mode only children alert.
+            .setGroup(group ?: "ancs_${notification.uid}")
+            .setGroupAlertBehavior(if (group == null) NotificationCompat.GROUP_ALERT_ALL else NotificationCompat.GROUP_ALERT_CHILDREN)
+            .setDeleteIntent(PendingIntent.getBroadcast(this, notifId,
+                NotificationActionReceiver.intent(this, NotificationActionReceiver.ACTION_LOCAL_DISMISS, notification.uid),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setSound(android.provider.Settings.System.DEFAULT_NOTIFICATION_URI)
 
         // MessagingStyle — Samsung One UI Watch renders this with message body
@@ -742,22 +800,28 @@ class AncsService : Service() {
             builder.addAction(R.drawable.ic_close, notification.negativeActionLabel, negativeIntent)
         }
 
-        // Default alerts come from the channel. setSilent() is used only when the user chose
-        // Silent for this app or the iPhone sent the ANCS silent flag; it also suppresses the
-        // heads-up overlay for that notification. Vibration is never driven by this path.
+        // Quiet schedules, explicit mutes and iPhone silence suppress all alert effects.
         if (decision.silent) builder.setSilent(true)
-
-        // Auto-cleanup: evict oldest notifications if approaching the system cap
-        evictOldestIfNeeded()
 
         if (notification.categoryId == AncsConstants.CATEGORY_ACTIVE_CALL) {
             showAsOngoingCall(notification, senderName, notifId, builder)
         }
 
+        if (group != null) {
+            val live = notificationManager.activeNotifications.filter { it.tag == null }.mapTo(mutableSetOf()) { it.id }
+            activeNotificationIds.reconcile(live, ::cancelSummary)
+        }
+        val needsSummary = activeNotificationIds.post(notifId, group, notificationManager::cancel, ::cancelSummary)
         notificationManager.notify(notifId, builder.build())
-        // An update (MODIFIED) re-posts the same ID: keep one entry per notification.
-        activeNotificationIds.remove(notifId)
-        activeNotificationIds.addLast(notifId)
+        if (group != null && needsSummary) {
+            val summary = NotificationCompat.Builder(this, baseChannel)
+                .addExtras(android.os.Bundle().apply { putString("wearbridge.app", appId) })
+                .setSmallIcon(iconResId).setContentTitle(appName ?: "WearBridge")
+                .setGroup(group).setGroupSummary(true).setSilent(true).setOnlyAlertOnce(true)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).build()
+            notificationManager.notify(group, GROUP_SUMMARY_ID, summary)
+        }
 
         // Session-only history (opt-in). Stores the same redacted text that was shown.
         if (decision.recordHistory) {
@@ -772,17 +836,7 @@ class AncsService : Service() {
         }
     }
 
-    /**
-     * Evict the oldest notifications to stay under the system limit.
-     * Keeps MAX_ACTIVE_NOTIFICATIONS slots, leaving room for service + call notifications.
-     */
-    private fun evictOldestIfNeeded() {
-        while (activeNotificationIds.size >= MAX_ACTIVE_NOTIFICATIONS) {
-            val oldId = activeNotificationIds.removeFirst()
-            notificationManager.cancel(oldId)
-            Log.d(TAG, "Auto-evicted oldest notification id=$oldId (${activeNotificationIds.size} active)")
-        }
-    }
+    private fun cancelSummary(group: String) = notificationManager.cancel(group, GROUP_SUMMARY_ID)
 
     @SuppressLint("WakelockTimeout")
     private fun showIncomingCall(notification: AncsNotification) {
@@ -878,7 +932,7 @@ class AncsService : Service() {
                 if (uid == activeCallUid) vibrator.cancel()
                 val notifId = notificationIdForUid(uid)
                 notificationManager.cancel(notifId)
-                activeNotificationIds.remove(notifId)
+                activeNotificationIds.remove(notifId, ::cancelSummary)
             } finally {
                 pendingActions.remove(uid)
             }
@@ -984,9 +1038,6 @@ class AncsService : Service() {
         AncsConstants.CATEGORY_EMAIL -> Notification.CATEGORY_EMAIL
         else -> Notification.CATEGORY_MESSAGE
     }
-
-    private fun notificationIdForUid(uid: Long): Int =
-        (NOTIFICATION_ID_BASE + (uid % 500_000)).toInt()
 
     private fun buildServiceNotification(text: String): Notification {
         val intent = PendingIntent.getActivity(

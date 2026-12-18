@@ -57,7 +57,7 @@ struct QuickReplySettingsView: View {
             } header: {
                 Text("Messages")
             } footer: {
-                Text("Your list of replies, kept on this iPhone. The watch doesn't use it yet: it offers its own built-in replies when you decline a call.")
+                Text("This list stays on your iPhone. To edit the replies offered when declining calls, open WearBridge → Call replies on the watch.")
             }
 
             // Reset

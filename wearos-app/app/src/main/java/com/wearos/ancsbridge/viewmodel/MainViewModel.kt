@@ -1,36 +1,53 @@
 package com.wearos.ancsbridge.viewmodel
 
 import android.annotation.SuppressLint
-import android.Manifest
-import android.content.pm.PackageManager
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.app.Application
-import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanResult
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.os.BatteryManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.InvalidationTracker
 import com.wearos.ancsbridge.ams.AmsMediaSession
 import com.wearos.ancsbridge.ancs.AncsService
 import com.wearos.ancsbridge.ble.AncsAdvertiser
 import com.wearos.ancsbridge.ble.BleConnectionManager
 import com.wearos.ancsbridge.ble.BleScanner
 import com.wearos.ancsbridge.ble.ReconnectMode
+import com.wearos.ancsbridge.health.HealthDatabase
 import com.wearos.ancsbridge.model.ConnectionState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 @SuppressLint("MissingPermission")
 class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    /** Local watch battery snapshot for Device Status. */
+    data class WatchBattery(val percent: Int, val charging: Boolean)
 
     private companion object {
         // Long enough to walk through iPhone Settings -> Bluetooth
@@ -127,6 +144,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** True while the B5 health subscription is live; Sync Now needs it. */
+    val healthControlReady = AncsService.healthControlReady
+
+    /** Sync Now for the connected session. False means no live health link: report offline. */
+    fun requestHealthSync(): Boolean = AncsService.requestHealthSync()
+
+    /**
+     * A loaded value for Device Status. A missing [Reading] (null flow item) means not loaded yet;
+     * [value] null means the reading is unavailable.
+     */
+    data class Reading<out T>(val value: T?)
+
+    /** Observe only while Device Status is visible. Conflate invalidations before
+     * COUNT(*) so marking a backlog of sent rows cannot issue a query per write. */
+    fun observeBufferedHealthCount(): Flow<Reading<Int>> = flow<Reading<Int>> {
+        val db = HealthDatabase.get(getApplication())
+        val changes = callbackFlow {
+            val observer = object : InvalidationTracker.Observer("health_records") {
+                override fun onInvalidated(tables: Set<String>) { trySend(Unit) }
+            }
+            db.invalidationTracker.addObserver(observer)
+            trySend(Unit)
+            awaitClose { db.invalidationTracker.removeObserver(observer) }
+        }
+        emitAll(bufferedCounts(changes, android.os.SystemClock::elapsedRealtime, db.healthDao()::bufferedCount)
+            .map { Reading(it) })
+    }.flowOn(Dispatchers.IO).catch { e ->
+        if (e is CancellationException) throw e
+        Log.w("MainViewModel", "Pending count unavailable: ${e.javaClass.simpleName}")
+        emit(Reading(null))
+    }
+
+    /**
+     * Local watch battery from the sticky ACTION_BATTERY_CHANGED broadcast. The receiver exists only
+     * while the collector is started and is unregistered when collection stops. Nothing is polled.
+     */
+    fun observeWatchBattery(): Flow<Reading<WatchBattery>> = callbackFlow<Reading<WatchBattery>> {
+        val context = getApplication<Application>()
+        val filter = IntentFilter(Intent.ACTION_BATTERY_CHANGED)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                trySend(Reading(readBattery(intent)))
+            }
+        }
+        // Registration returns the sticky value; avoid a second binder request.
+        val initial = ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        trySend(Reading(readBattery(initial)))
+        awaitClose {
+            try {
+                context.unregisterReceiver(receiver)
+            } catch (e: IllegalArgumentException) {
+                Log.w("MainViewModel", "Battery receiver already unregistered")
+            }
+        }
+    }.conflate().distinctUntilChanged().catch { e ->
+        if (e is CancellationException) throw e
+        Log.w("MainViewModel", "Battery unavailable: ${e.javaClass.simpleName}")
+        emit(Reading(null))
+    }
+
+    private fun readBattery(intent: Intent?): WatchBattery? {
+        if (intent == null) return null
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        if (level !in 0..scale || scale <= 0) return null
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        return WatchBattery(percent = (level * 100L / scale).toInt(), charging = charging)
+    }
+
     fun showPairWithoutAppPermissionDenied() {
         _scanStatus.value = "Nearby devices permission is needed\nfor pairing without the app."
     }
@@ -202,21 +290,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         context.startService(intent)
     }
 
-    fun hasBondedIPhone(): Boolean {
-        val context = getApplication<Application>()
-        if (context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return false
-        if (BleConnectionManager.savedIPhone(context) != null) return true
-        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-        val adapter = manager.adapter ?: return false
-        return adapter.bondedDevices.any { device ->
-            val name = device.name ?: ""
-            name.contains("iPhone", ignoreCase = true) ||
-                name.contains("AncsBrid", ignoreCase = true) ||
-                name.contains("AncsBridge", ignoreCase = true) ||
-                name.contains("WearBridge", ignoreCase = true) ||
-                name.contains("WearBrid", ignoreCase = true)
-        }
-    }
+    fun hasBondedIPhone(): Boolean = BleConnectionManager.bondedIPhone(getApplication()) != null
 
     /**
      * Clear all WearBridge notifications from the watch.

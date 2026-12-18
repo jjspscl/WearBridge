@@ -12,7 +12,9 @@ struct TriggersView: View {
     var body: some View {
         List {
             Section {
-                if viewModel.peripheralManager.settingsStore.remoteTriggers.isEmpty {
+                if viewModel.peripheralManager.settingsStore.selectedInstallNonce == nil {
+                    Text("Connect your watch to set up triggers for this installation.")
+                } else if viewModel.peripheralManager.settingsStore.remoteTriggers.isEmpty {
                     Text("No triggers yet. Add one to launch a watch app or open a link from this phone.")
                         .font(.footnote)
                         .foregroundColor(.secondary)
@@ -47,13 +49,17 @@ struct TriggersView: View {
                 } label: {
                     Image(systemName: "plus")
                 }
+                .disabled(viewModel.peripheralManager.settingsStore.selectedInstallNonce == nil)
             }
+        }
+        .onChange(of: viewModel.peripheralManager.settingsStore.selectedInstallNonce) {
+            showingAddSheet = false
+            lastOutcomeText = nil
         }
         .sheet(isPresented: $showingAddSheet) {
             AddTriggerView(
                 cachedApps: viewModel.peripheralManager.settingsStore.watchApps,
-                cachedAt: viewModel.peripheralManager.settingsStore.watchAppsFetchedAt
-                    ?? viewModel.peripheralManager.healthSyncManager.watchAppsFetchedAt,
+                cachedAt: viewModel.peripheralManager.settingsStore.watchAppsFetchedAt,
                 isWatchConnected: viewModel.peripheralManager.isWatchSubscribed,
                 onRefresh: {
                     viewModel.peripheralManager.healthSyncManager.requestAppList()
@@ -71,16 +77,15 @@ struct TriggersView: View {
     }
 
     private func addTrigger(kind: UInt8, payload: String) {
-        let store = viewModel.peripheralManager.settingsStore
-        let nextIndex = store.remoteTriggers.map(\.index).max().map { $0 + 1 } ?? 0
-        store.remoteTriggers.append(RemoteTrigger(index: nextIndex, kind: kind, payload: payload))
-        viewModel.peripheralManager.healthSyncManager.pushTriggerList()
+        let manager = viewModel.peripheralManager
+        manager.settingsStore.addRemoteTrigger(kind: kind, payload: payload)
+        manager.healthSyncManager.pushTriggerList()
     }
 
     private func deleteTriggers(at offsets: IndexSet) {
-        let store = viewModel.peripheralManager.settingsStore
-        store.remoteTriggers.remove(atOffsets: offsets)
-        viewModel.peripheralManager.healthSyncManager.pushTriggerList()
+        let manager = viewModel.peripheralManager
+        manager.settingsStore.removeRemoteTriggers(atOffsets: offsets)
+        manager.healthSyncManager.pushTriggerList()
     }
 
     static func outcomeText(_ outcome: HealthSyncManager.TriggerOutcome) -> String {

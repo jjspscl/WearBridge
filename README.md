@@ -4,7 +4,7 @@
 
 # WearBridge
 
-WearBridge mirrors iPhone notifications to a stock Wear OS watch over Bluetooth Low Energy. Notifications and music controls can work without the companion app. **Apple Health sync requires the iPhone companion and watch APK built from the same revision.**
+WearBridge mirrors iPhone notifications to a stock Wear OS watch over Bluetooth Low Energy. Notifications and music controls can work without the companion app. **For full Apple Health sync, use the iPhone companion and watch APK built from the same revision.**
 
 ## Galaxy Watch4 and Apple Health
 
@@ -18,6 +18,8 @@ WearBridge runs on a watch that has already completed Samsung setup. Initial Gal
 | Battery | Displayed in the companion app only. |
 
 The watch buffers records in Room. The iPhone acknowledges saved IDs individually; the watch prunes records older than 14 days on startup. Daily counters establish a new baseline after restart or midnight, so activity during downtime can be missed. See the [BLE protocol](docs/health/health-ble-protocol.md) and [verification status](HANDOFF.md#validation-status).
+
+If the phone does not answer the v2 capability request within five seconds, the watch continues syncing older record types and holds flights and distance. Update both apps and reconnect before those records expire. Mixed versions still need physical testing.
 
 **Device testing:** The debug app launched and its service ran on a Galaxy Watch4 with Android API 36. End-to-end iPhone pairing and HealthKit saves still need physical testing. A connected status alone does not confirm a save.
 
@@ -33,6 +35,40 @@ iPhone (iOS 26)                       Wear OS Watch
 └─────────────────────┘               └──────────────────────────┘
 ```
 
+## Connection and sync
+
+- **iPhone → Home:** Check the bridge handshake, latest battery readings and last confirmed Health save. A Bluetooth connection alone cannot confirm notification delivery. If the bridge is offline or stale, choose **Repair connection** and use **Reconnect** on the watch.
+- **Watch → Device status:** Check charging, connection and buffered records. **Sync Now** retries eligible records after the current transfer. The count includes held and unacknowledged rows. Update both apps and reconnect to retry unsupported record types.
+- **iPhone → Settings:** Enable optional disconnect and low-watch-battery alerts. Review the last 30 local connection events, clear them or share counts without device names or timestamps. Notification delivery depends on iOS permissions, background execution and Focus settings.
+- **iPhone → Health:** Save counts cover the displayed watch installation during this app session. A battery update or replay acknowledgement does not advance the last Health save time.
+
+### Health dashboard
+
+Open **Health** after the selected watch completes its first handshake. The dashboard shows records WearBridge saved in Apple Health for that watch installation. It does not combine other apps, previous installations or unsynced watch records. No additional HealthKit read permission is requested. An empty result means no matching samples were returned; it cannot establish whether access was denied.
+
+- **Today:** steps, flights, passive distance and measured sleep since local midnight. The most recent heart rate from the past 24 hours includes its measurement time. Passive distance excludes separate workout samples.
+- **Edit goals:** choose daily steps, flights or meters. Clear a field to disable its goal. Targets stay on the iPhone with that watch slot and are removed with it.
+- **History:** compare daily totals over 7 or 30 days, or monthly totals over 12 months. Choose **Show values** for the text breakdown. Counts use the interval start date. Sleep uses the elapsed time covered by core, deep and REM stages, split at local midnight without filling gaps or counting overlaps twice.
+- **Workouts:** open an entry to see its dates, duration and available active energy and distance. Missing statistics remain unavailable. Workouts are listed individually to avoid adding overlapping sessions together.
+- **View saved route:** open a workout and choose this option to load its GPS track from Apple Health. The north-up map shows the first and last fixes. Drag the slider to inspect recorded times and use 1×–16× zoom to follow the selected point. The map is drawn locally without street tiles, network requests or live location access. Invalid fixes and gaps over two minutes break the line. Scale is approximate; the map does not recalculate workout distance. Routes above 100,000 points cannot be displayed.
+
+### Switch or remove a watch
+
+Open **Home → Watch 1** or **Settings → Manage watches**. WearBridge numbers watches by their companion connection. The Bluetooth device list on Home is separate; iOS may still show a device there after removal.
+
+1. The first companion subscriber is selected automatically on a fresh installation. An existing trusted watch is preferred on upgrade. Additional watches stay on standby until you select them.
+2. Open WearBridge on the other watch. Compare the code from **Camera & tools** when available. If no code appears, connect only one new watch at a time. Choose **Use this watch**, then disconnect and reconnect WearBridge on that watch. Check Home for a fresh handshake.
+3. Confirm Tools trust separately for each watch. Live Call Status also requires a per-watch opt-in. Older unassigned app lists and triggers stay separate. Recreate triggers for the selected watch, then use **Clear unassigned data** to delete old lists if desired.
+4. **Remove from WearBridge** deletes local trust, grants, app lists and triggers for that watch. Removing the selected watch leaves no watch selected. Another watch needs explicit selection. Previously saved Health data and duplicate protection remain.
+
+**Removal does not unpair Bluetooth or erase the watch.** To end system notification sharing, also forget the watch in iPhone **Settings → Bluetooth**. Remote cleanup cannot be confirmed. Switching and removal still need paired-device testing.
+
+### Widgets, Tiles and complications
+
+- **iPhone:** Add WearBridge Watch status from the Home Screen or Lock Screen widget picker. Small and medium widgets show connection and watch battery. Medium also links to Camera and Find Watch. Lock Screen supports inline, circular and rectangular layouts. These links only open controls. The Live Activity remains available from Home.
+- **Freshness:** The widget marks the connection stale after six minutes without a bridge signal or 15 minutes without an update. Battery readings 30 minutes or older are labelled **Last** or hidden on compact surfaces. WidgetKit schedules refreshes, so displayed changes may lag. Only status, battery level and timestamps are shared with the widget.
+- **Wear OS:** Add **Camera**, **Find Phone** or **Device Status** from the Tile picker. Short-text complications include Camera, Find Phone, Watch Battery, Connection and Sync. Sync opens Device Status for an explicit **Sync Now** tap. Battery and link values request five-minute refreshes and expire after ten minutes. The original combined Tools shortcuts remain available.
+
 ## Companion tools
 
 The iPhone companion and watch app include optional companion tools. The wire contract is in [docs/companion-protocol.md](docs/companion-protocol.md). Status below reflects code in the repository; these features are not yet verified on physical devices.
@@ -45,13 +81,18 @@ The iPhone companion and watch app include optional companion tools. The wire co
 **Tools and limits**
 
 - **Camera:** open the preview on the iPhone and allow camera and add-only Photos access. Keep that screen open while shooting from the watch. A successful result means Photos saved the requested shots.
-- **Timer shortcuts:** 0, 3 and 10 second delays, plus a burst mode of 1 or 3 shots, triggered from the watch.
+- **Photos:** choose a 0, 3 or 10 second delay and 1 or 3 shots on the watch. The iPhone and watch show the countdown. Use integer zoom up to 5× where supported, photo flash on compatible cameras, or flip the camera. Zoom resets when the camera is reconfigured.
+- **Silent video:** enable **Allow video** in the visible iPhone preview each time you open it. Start from the watch and stop on either device. Recording ends automatically after 60 seconds. WearBridge does not use the microphone. Video mode can reduce still-photo resolution.
+- **Saving:** keep the preview open until Photos confirms the save. Closing, locking, switching watches or leaving the app discards unsubmitted footage. A save already submitted can still finish. If the watch times out, check Photos before repeating the request.
 - **Watch Tile and complication shortcuts:** one-tap access to the camera and ring tools from the watch face or Tile.
 - **Find either device:** start or stop a nearby alert from either device. Alerts stop after 30 seconds. A backgrounded iPhone uses a notification; Silent, Focus or notification settings may prevent sound.
 - **Session-only contacts:** up to 5 contacts can be selected for the current session only and are not matched against incoming notifications.
-- **Live Activity:** shown through the System tab, with links into Tools.
-- **Per-app alerts:** each app can be set to Allow, Silent or Block.
-- **Session history:** opt in to search up to 50 recent alerts in memory. Disconnecting clears history. Hide preview replaces the message body while keeping the sender visible.
+- **Live Activity:** shown through Home, with links into Tools.
+- **Watch → Notifications → Apps and alerts:** choose Allow, Silent or Block, mark favorites, mute an app for 15 minutes, 1 hour or 8 hours, and choose a haptic profile. Muted notifications remain visible. Block removes matching non-call cards and history entries.
+- **Quiet hours:** set a local start and end time in 15-minute increments. Overnight schedules are supported. Equal times disable the schedule. Favorites appear first and bypass quiet hours only. Explicit mutes, Silent, Block and iPhone silence still apply. Call handling stays separate.
+- **Group by app:** optional grouping for new watch alerts and session history. Summaries are silent. Swipe dismissal stays local; use explicit action buttons to act on the iPhone.
+- **Session history:** opt in to search up to 50 recent alerts in memory. Disconnecting clears history. Hide preview clears prior non-call cards and history, then replaces message bodies while keeping the sender visible.
+- **Watch → Call replies:** edit, delete, move to top or reset local decline messages. Keep 1–8 replies of up to 80 UTF-8 bytes each. The iPhone editor has a separate list. Sending requires an explicit tap during a call, the companion connection and the configured WearBridge Reply Shortcut. Verify the recipient in Shortcuts before sending.
 - **Dismissal:** clearing on iPhone removes the watch copy. Swiping on the watch is local. Use the labelled actions supplied by iOS to act on the phone when available.
 
 Health sync is unchanged by these tools. Apple Health compatibility remains as described in [Galaxy Watch4 and Apple Health](#galaxy-watch4-and-apple-health).
@@ -67,9 +108,9 @@ Health sync is unchanged by these tools. Apple Health compatibility remains as d
 - **Music control** — the iPhone's playback is mirrored over Apple Media Service (AMS) as a Media3 session, so the watch's system media controls show the track and drive play/pause, next/previous and volume. No companion app needed
 - **Auto-reconnection** — exponential backoff with `autoConnect` for bonded devices
 - **Boot persistence** — service auto-starts on watch reboot
-- **Haptic feedback** — category-aware vibration patterns via direct Vibrator API (50ms for messages, double-tap for calls)
+- **Haptic feedback** — Default, Short, Double and Off use Wear OS notification channels. Off disables vibration only. Choose Silent to suppress sound too. System channel settings and device support affect the result.
 - **No cloud dependency** — everything runs over local BLE
-- **iOS companion app** — System, Tools and Settings tabs with watch discovery and optional Live Activity
+- **iOS companion app** — Home, Health, Tools and Settings tabs with watch discovery and optional Live Activity
 
 ## Upstream notification testing
 
@@ -168,7 +209,7 @@ WEARBRIDGE_BUNDLE_ID[sdk=iphoneos*] = your.unique.bundle.id
 ```
 
 - Use your own team ID and a unique bundle ID. WatchStatus uses the same team and automatically appends `.status` to the bundle ID.
-- Open `ios-app/AncsBridge.xcodeproj` in Xcode, select a physical iPhone running iOS 26+, verify that provisioning includes HealthKit, then build and run.
+- Open `ios-app/AncsBridge.xcodeproj` in Xcode. For a signed device build, enable HealthKit for the app and register the same App Group on the app and WatchStatus extension: `group.<your app bundle ID>`. Both provisioning profiles must include it. The checked-in entitlements derive the group from `WEARBRIDGE_BUNDLE_ID`. The extension bundle ID uses the `.status` suffix.
 - Simulator and CI builds need no `Local.xcconfig`; they use the unsigned defaults.
 - Keep `Local.xcconfig` and other local signing settings out of commits.
 
@@ -202,8 +243,8 @@ Unknown apps fall back to category-based icons (phone for calls, envelope for em
 ## Roadmap
 
 - [x] **Incoming Call Overlay** — Telecom ConnectionService integration for system-level call UI
-- [x] **Quick Reply UI** — 3 preset messages on decline
-- [x] **Vibration Tuning** — Category-aware haptics via direct Vibrator API (50ms messages, double-tap calls)
+- [x] **Quick Reply UI** — Editable decline messages on the watch
+- [x] **Vibration Tuning** — Per-app haptic choices using Wear OS notification channels
 - [x] **Notification Icons** — 37 padded Material Design icons + Lucide call icons
 - [x] **WhatsApp Call Detection** — Heuristic detection of VoIP calls from WhatsApp/FaceTime
 - [x] **Quick Reply BLE Transport** — Decline-with-message text sent to the iOS companion over a custom BLE characteristic

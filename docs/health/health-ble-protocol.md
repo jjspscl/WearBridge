@@ -10,7 +10,7 @@ Service `A0E3D5B1-4C6F-4E8A-9B2D-7F1E3A5C8D0B` (companion service, iOS = GATT se
 
 | Characteristic | UUID tail | Properties | Direction |
 |---|---|---|---|
-| health-control | `A0E3D5B5-…` | read, notify, write, write-without-response | watch writes HELLO/PING; iOS notifies ACK/TIME_SYNC/PONG |
+| health-control | `A0E3D5B5-…` | read, notify, write, write-without-response | watch writes HELLO/CAPS/PING; iOS notifies CAPS_REPLY/ACK/TIME_SYNC/PONG |
 | health-data | `A0E3D5B6-…` | write, write-without-response | watch writes batches (one complete batch per write) |
 
 Batch size cap: negotiated ATT MTU − 3 (typically 509 bytes with MTU 512).
@@ -61,9 +61,30 @@ TRIGGER_FIRE  = 0x07, index u8                                                  
 TRIGGER_RESULT= 0x08, index u8, result u8                                       (watch → iOS)
 APP_LIST_REQ  = 0x09                                                            (iOS → watch; empty body)
 APP_LIST      = 0x0A, chunk_index u8, is_final u8, then entries until the chunk's byte cap   (watch → iOS)
+CAPS          = 0x0B, proto_ver u16, record_caps u32, feature_caps u32            (watch → iOS)
+CAPS_REPLY    = 0x0C, proto_ver u16, record_caps u32, feature_caps u32            (iOS → watch)
 ```
 
+### Health capability negotiation
+
+1. The watch subscribes to B5, writes the unchanged 14-byte HELLO, then writes CAPS before sending B6. The phone accepts health data only from the active subscribed peer after HELLO. Each new HELLO starts fresh negotiation. The install nonce scopes saved IDs; it does not establish trust. B7 permissions remain independent.
+2. Both CAPS messages are exactly 11 bytes. Version 2 uses bit `tag − 1` in `record_caps`. The current offer is `0x000003F7` (tags 1–3 and 5–10). `feature_caps` is zero. The phone replies with the intersection. Each side masks unknown bits and treats workout tags 5–7 as a group: clear all three unless all three are supported. Capabilities describe wire support only. HealthKit consent and successful persistence still govern ACKs.
+3. The watch accepts a matching version 2 reply during the CAPS write or within five seconds of write completion. Ignore unknown commands, malformed frames, unsupported versions and late replies. On write failure or timeout use `0x000000F7` (tags 1–3 and 5–8). A valid zero intersection permits no records. Skip unsupported rows without ACK or deletion so later supported rows can progress. Retry held rows on a new handshake, subject to normal retention.
+4. A v1.1 watch sends HELLO alone and may already send tags 9/10. The phone continues accepting those records on that path. A v2 watch with a v1.1 phone conservatively holds tags 9/10 because HELLO cannot advertise them. Upgrade both apps for full transfer.
+
+CAPS_REPLY has no attempt ID. After timeout or CAPS write failure, retries on that B5 subscription send HELLO alone and retain the fallback mask. Resubscribe to negotiate again.
+
+Both suites consume [shared synthetic control vectors](fixtures/wire-v2.json). `valid` describes strict decoding before capability masking.
+
+### Watch selection and ownership
+
+The selected companion central must subscribe and send a fresh HELLO before B6. Standby watches can receive watchdog PONGs without establishing a health session. Outstanding PONGs are coalesced per subscriber and retried when CoreBluetooth has room. Changing selection invalidates prior outbound queues and session callbacks. Only a successful writer completion for the displayed install advances the Health save time.
+
+The phone records a digest of the central identity and nonce alongside each owned nonce. A different central presenting that nonce cannot import or obtain ACKs for it, even after removal. A changed central identifier with the same watch installation therefore pauses sync and needs investigation. Known nonce ownership and saved-ID ranges survive removal to prevent duplicate saves and cross-watch acknowledgements. HealthKit permissions remain app-wide. Unassigned caches from earlier builds are isolated from active watches.
+
 ### Remote triggers
+
+The iPhone stores triggers and the app picker cache separately for each HELLO install nonce. Offline edits use the last selected install. Older global lists have no recorded owner and stay unassigned. After upgrading, reconnect, refresh the app list and recreate triggers for the watch.
 
 `TRIGGER_LIST` replaces the watch's whole stored trigger list (sent after every HELLO and whenever the user edits the list). Trigger kinds: `0` = launch Android package (payload = package name, e.g. `com.spotify.music`), `1` = deep link (payload = URI). **The watch executes only triggers from its stored list — `TRIGGER_FIRE` carries an index, never a raw payload off the wire.** The watch persists the list (SharedPreferences) across reboots. `TRIGGER_LIST` total size must stay ≤ one B5 notification (≤ 509 B; iOS caps the list accordingly).
 
@@ -92,10 +113,9 @@ the app when the central reconnects).
 
 ## Paired build compatibility
 
-Build both apps from the same revision. **No version negotiation exists yet**; the 8-bit
-`type_bitmap` cannot advertise tags 9/10. Mixed-version pairs are unsupported.
+Validate both apps from the same revision. Test mixed versions separately in each direction.
 
-- **Wire unchanged.** Framing, record tags and payloads are as tabled above.
+- **Data framing unchanged.** Record tags and payloads are as tabled above.
   Tags **9** (whole flights, steps layout: `count u32`, `start_ms u64`, `end_ms u64`,
   28 B payload incl. record_id) and **10** (distance in centimetres,
   converted to metres on iOS; e.g. synthetic 12345 cm ⇒ 123.45 m) are part of the
@@ -121,7 +141,8 @@ Build both apps from the same revision. **No version negotiation exists yet**; t
   delete records during transfer. The watch prunes rows older than 14 days at startup.
 - **Retry sweep.** Un-ACKed records are retried on a sweep. Backoff starts at
   **30 s** and doubles up to a **15 min** cap; resets when outstanding work clears.
-- **Flush cadence.** Send on successful HELLO write, 20 collector signals, or a
+- **Manual sync.** The watch coalesces repeated requests during a sweep into one follow-up sweep. Reset the sent flags at its start. Keep the negotiated mask and exact-ID ACK rules. Pending count includes all buffered rows, even when held or awaiting ACK. A phone battery-display update or duplicate ACK cannot advance the Health save timestamp.
+- **Flush cadence.** Send after negotiation or fallback, 20 collector signals, or a
   **120 s** timer from the first pending signal. TIME_SYNC is informational.
 - **Ping cadence.** PING every **180 s** (see Link watchdog).
 
@@ -150,9 +171,11 @@ outgoing rows. Interval steps are preferred. Daily steps, distance and floors re
 on the first fresh point after restart or local midnight. A same-day restart retains
 the prior high-water mark against downward corrections.
 
+The collector compares checkpoints with the last committed Room rows. Outgoing records always participate in the transaction, even when no checkpoint changed. Failed checkpoint-only writes remain dirty until retried on the next collector tick. Health Connect checks candidate session IDs in indexed batches of up to 500 and retains the full seen-ID ledger. Each transfer batch marks skipped and offered IDs together; only offered IDs can be deleted by an exact ACK. A sweep reset clears non-null sent marks only.
+
 ## Risks
 
-- Mixed-version pairs unsupported until version negotiation lands; `type_bitmap` cannot signal tags 9/10.
+- Mixed-version behavior needs hardware validation. A lost reply can defer tags 9/10 until the next handshake; held rows still expire after 14 days.
 - Battery and recovery latency are unmeasured. A record larger than MTU minus 3 stays queued until a compatible connection or expiry. New HR/GPS chunks fit a 182-byte payload.
 - Counter rebaseline on restart or midnight can omit activity during downtime or counter reset.
 - Health Connect provider availability uncertain; sources may be missing on some watches.

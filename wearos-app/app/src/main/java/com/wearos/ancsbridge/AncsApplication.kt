@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import com.wearos.ancsbridge.ble.AncsConstants
+import com.wearos.ancsbridge.ancs.AppHaptic
 
 class AncsApplication : Application() {
 
@@ -116,6 +117,36 @@ class AncsApplication : Application() {
         const val CHANNEL_SCHEDULE = "ancs_schedule_$CHANNEL_VERSION"
         const val CHANNEL_OTHER = "ancs_other_$CHANNEL_VERSION"
         const val CHANNEL_MEDIA = "ancs_media_$CHANNEL_VERSION"
+
+        // Android 8+ controls notification vibration at channel level. Create at
+        // most three additional channels per category, never one per app or alert.
+        fun hapticChannel(manager: NotificationManager, baseId: String, profile: AppHaptic): String {
+            if (profile == AppHaptic.DEFAULT) return baseId
+            val base = manager.getNotificationChannel(baseId) ?: return baseId
+            if (base.importance == NotificationManager.IMPORTANCE_NONE) return baseId
+            val id = "${baseId}_${profile.name.lowercase()}"
+            val channel = manager.getNotificationChannel(id) ?: NotificationChannel(
+                id, "${base.name} · ${profile.name.lowercase()}", base.importance
+            ).apply {
+                setSound(base.sound, base.audioAttributes)
+                lockscreenVisibility = base.lockscreenVisibility
+                setShowBadge(base.canShowBadge())
+                when (profile) {
+                    AppHaptic.SHORT -> vibrationPattern = longArrayOf(0, 65)
+                    AppHaptic.DOUBLE -> vibrationPattern = longArrayOf(0, 65, 90, 65)
+                    AppHaptic.OFF -> enableVibration(false)
+                    AppHaptic.DEFAULT -> Unit
+                }
+            }.also(manager::createNotificationChannel)
+            // A variant cannot be edited in place. Fall back if its category's
+            // current privacy, sound or importance settings no longer match.
+            if (channel.importance == NotificationManager.IMPORTANCE_NONE) return id
+            if (channel.importance > base.importance || channel.sound != base.sound ||
+                channel.lockscreenVisibility != base.lockscreenVisibility ||
+                (channel.canBypassDnd() && !base.canBypassDnd()) ||
+                (channel.canShowBadge() && !base.canShowBadge())) return baseId
+            return id
+        }
 
         fun channelForCategory(categoryId: Int): String = when (categoryId) {
             AncsConstants.CATEGORY_INCOMING_CALL -> CHANNEL_INCOMING_CALL

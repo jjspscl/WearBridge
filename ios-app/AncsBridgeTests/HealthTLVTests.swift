@@ -938,3 +938,405 @@ final class HealthSyncManagerMockedSaveTests: XCTestCase {
         XCTAssertEqual(writer.workouts.map(\.hrSamples), [0])
     }
 }
+
+// MARK: - Shared wire fixtures (docs/health/fixtures/wire-v2.json)
+
+/// Loader for the shared cross-platform wire fixtures. Mirrors
+/// wearos-app/app/src/test/.../health/WireFixtures.kt.
+enum WireFixtures {
+
+    struct Vector: Decodable {
+        let name: String
+        let hex: String
+        let valid: Bool
+        let kind: String
+        // Valid caps/capsReply vectors
+        let version: UInt16?
+        let recordCaps: UInt32?
+        let featureCaps: UInt32?
+        // Valid hello vectors
+        let installNonce: UInt32?
+        let typeBitmap: UInt8?
+        let cursorRecordId: Int64?
+    }
+
+    /// Repo root from this file's location: ios-app/AncsBridgeTests/HealthTLVTests.swift.
+    static let repoRoot: URL = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+
+    static let relativePath = "docs/health/fixtures/wire-v2.json"
+
+    static func load() throws -> [Vector] {
+        let url = repoRoot.appendingPathComponent(relativePath)
+        return try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
+    }
+
+    static func bytes(hex: String) -> Data {
+        var out = Data()
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            out.append(UInt8(hex[index..<next], radix: 16)!)
+            index = next
+        }
+        return out
+    }
+}
+
+/// Fixture-driven HELLO / CAPS / CAPS_REPLY codec checks. Expectations come from
+/// docs/health/fixtures/wire-v2.json (shared with HealthCapsFixtureTest.kt).
+///
+/// Contract: CAPS = 0x0B, CAPS_REPLY = 0x0C, exactly 11 bytes:
+/// [cmd][u16 LE version][u32 LE recordCaps][u32 LE featureCaps].
+final class HealthCapsFixtureTests: XCTestCase {
+
+    private func vectors() throws -> [WireFixtures.Vector] {
+        try WireFixtures.load()
+    }
+
+    func testFixtureFileCoversEveryKind() throws {
+        let all = try vectors()
+        let kinds = Set(all.map(\.kind))
+        XCTAssertTrue(kinds.contains("hello"))
+        XCTAssertTrue(kinds.contains("caps"))
+        XCTAssertTrue(kinds.contains("capsReply"))
+        XCTAssertTrue(all.contains { !$0.valid }, "fixtures must include invalid vectors")
+    }
+
+    func testValidVectorsDecodeToDocumentedFields() throws {
+        for v in try vectors() where v.valid {
+            let decoded = try HealthControlCodec.decode(WireFixtures.bytes(hex: v.hex))
+            switch (v.kind, decoded) {
+            case ("hello", .hello(let nonce, let bitmap, let cursor)):
+                XCTAssertEqual(nonce, v.installNonce, v.name)
+                XCTAssertEqual(bitmap, v.typeBitmap, v.name)
+                XCTAssertEqual(cursor, v.cursorRecordId, v.name)
+            case ("caps", .caps(let version, let recordCaps, let featureCaps)):
+                XCTAssertEqual(version, v.version, v.name)
+                XCTAssertEqual(recordCaps, v.recordCaps, v.name)
+                XCTAssertEqual(featureCaps, v.featureCaps, v.name)
+            case ("capsReply", .capsReply(let version, let recordCaps, let featureCaps)):
+                XCTAssertEqual(version, v.version, v.name)
+                XCTAssertEqual(recordCaps, v.recordCaps, v.name)
+                XCTAssertEqual(featureCaps, v.featureCaps, v.name)
+            default:
+                XCTFail("\(v.name): decoded \(decoded) for kind \(v.kind)")
+            }
+        }
+    }
+
+    func testValidVectorsReencodeByteForByte() throws {
+        for v in try vectors() where v.valid {
+            let expected = WireFixtures.bytes(hex: v.hex)
+            let encoded: Data
+            switch v.kind {
+            case "hello":
+                encoded = HealthControlCodec.encode(.hello(installNonce: v.installNonce!,
+                                                           typeBitmap: v.typeBitmap!,
+                                                           cursorRecordId: v.cursorRecordId!))
+            case "caps":
+                encoded = HealthControlCodec.encode(.caps(version: v.version!, recordCaps: v.recordCaps!,
+                                                          featureCaps: v.featureCaps!))
+            case "capsReply":
+                encoded = HealthControlCodec.encode(.capsReply(version: v.version!, recordCaps: v.recordCaps!,
+                                                               featureCaps: v.featureCaps!))
+            default:
+                XCTFail("unknown kind \(v.kind) in \(v.name)")
+                continue
+            }
+            XCTAssertEqual(encoded, expected, v.name)
+        }
+    }
+
+    func testInvalidVectorsAreRejected() throws {
+        for v in try vectors() where !v.valid {
+            XCTAssertThrowsError(try HealthControlCodec.decode(WireFixtures.bytes(hex: v.hex)), v.name)
+        }
+    }
+
+    // MARK: Independent golden bytes (derived from the contract, not the encoder)
+
+    func testCapsGoldenBytesAreElevenLittleEndian() {
+        // version 2 -> 02 00; recordCaps 0x3F7 -> F7 03 00 00; featureCaps 0 -> 00 00 00 00
+        let expected = Data([0x0B, 0x02, 0x00, 0xF7, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        XCTAssertEqual(expected.count, 11)
+        XCTAssertEqual(HealthControlCodec.encode(.caps(version: 2, recordCaps: 0x3F7, featureCaps: 0)), expected)
+    }
+
+    func testCapsReplyGoldenBytesAreElevenLittleEndian() {
+        let expected = Data([0x0C, 0x02, 0x00, 0xF7, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        XCTAssertEqual(HealthControlCodec.encode(.capsReply(version: 2, recordCaps: 0x3F7, featureCaps: 0)), expected)
+    }
+
+    func testRecordCapsExcludesTagFour() {
+        // Bit n = record tag n+1. 0x3F7 sets tags 1-3 and 5-10; bit 3 (tag 4) is clear.
+        let recordCaps = HealthCapabilities.supportedRecordCaps
+        XCTAssertEqual((recordCaps >> 3) & 1, 0)
+        for tag in [1, 2, 3, 5, 6, 7, 8, 9, 10] as [UInt32] {
+            XCTAssertEqual((recordCaps >> (tag - 1)) & 1, 1, "tag \(tag)")
+        }
+    }
+
+    func testCapsRejectsWrongLengths() {
+        let full = Data([0x0B, 0x02, 0x00, 0xF7, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        XCTAssertThrowsError(try HealthControlCodec.decode(full.dropLast()))
+        XCTAssertThrowsError(try HealthControlCodec.decode(full + Data([0])))
+    }
+}
+
+/// Mixed-version sync against the fixture peers: CAPS offers get a matching
+/// CAPS_REPLY, legacy HELLO without CAPS still admits tags 9/10, and an
+/// unsupported CAPS version gets no reply. HealthKit saves are mocked.
+final class HealthSyncManagerMixedCapsTests: XCTestCase {
+
+    private final class CapsChannel: HealthControlChannel {
+        var onAck: (() -> Void)?
+        private(set) var sent: [Data] = []
+        @discardableResult
+        func sendHealthControl(_ data: Data) -> Bool {
+            sent.append(data)
+            if case .ack? = try? HealthControlCodec.decode(data) { onAck?() }
+            return true
+        }
+        var ackBatches: [[Int64]] {
+            sent.compactMap { data in
+                if case .ack(let ids)? = try? HealthControlCodec.decode(data) { return ids }
+                return nil
+            }
+        }
+        var capsReplies: [(version: UInt16, recordCaps: UInt32, featureCaps: UInt32)] {
+            sent.compactMap { data in
+                if case .capsReply(let v, let r, let f)? = try? HealthControlCodec.decode(data) { return (v, r, f) }
+                return nil
+            }
+        }
+    }
+
+    private var writer: MockHealthKitWriter!
+    private var channel: CapsChannel!
+    private var manager: HealthSyncManager!
+
+    override func setUp() {
+        super.setUp()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mixed-caps-tests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        writer = MockHealthKitWriter()
+        channel = CapsChannel()
+        manager = HealthSyncManager(writer: writer, ackedStore: AckedRecordsStore(directory: dir))
+        manager.channel = channel
+    }
+
+    override func tearDown() {
+        manager = nil
+        channel = nil
+        writer = nil
+        super.tearDown()
+    }
+
+    private func le(_ v: UInt64, _ n: Int) -> [UInt8] {
+        (0..<n).map { UInt8((v >> (8 * UInt64($0))) & 0xFF) }
+    }
+
+    /// Synthetic whole-flight (tag 9) or distance (tag 10) record, 31 B on the wire.
+    private func countRecord(type: UInt8, id: Int64, count: UInt32) -> [UInt8] {
+        let payload = le(UInt64(bitPattern: id), 8) + le(UInt64(count), 4) + le(100, 8) + le(200, 8)
+        return [type] + le(UInt64(payload.count), 2) + payload
+    }
+
+    private func batch(_ records: [[UInt8]]) -> Data {
+        Data([UInt8(records.count)] + records.flatMap { $0 })
+    }
+
+    private func send(_ data: Data) {
+        let ack = expectation(description: "Persisted ACK")
+        channel.onAck = { ack.fulfill() }
+        manager.handleDataWrite(data)
+        wait(for: [ack], timeout: 3)
+        channel.onAck = nil
+    }
+
+    func testWatchOfferFixtureGetsMatchingCapsReply() throws {
+        let offer = try XCTUnwrap(WireFixtures.load().first { $0.name == "watch offer" })
+        manager.handleControlWrite(WireFixtures.bytes(hex: offer.hex))
+        XCTAssertTrue(channel.capsReplies.isEmpty)
+        manager.handleControlWrite(WireFixtures.bytes(hex: "01ddccbbaaff0807060504030201"))
+        manager.handleControlWrite(WireFixtures.bytes(hex: offer.hex))
+        XCTAssertEqual(channel.capsReplies.count, 1)
+        XCTAssertEqual(channel.capsReplies.first?.version, 2)
+        XCTAssertEqual(channel.capsReplies.first?.recordCaps, 1015)
+        XCTAssertEqual(channel.capsReplies.first?.featureCaps, 0)
+    }
+
+    func testCapsVersionMismatchGetsNoReply() {
+        manager.handleControlWrite(WireFixtures.bytes(hex: "01ddccbbaaff0807060504030201"))
+        // version 1 caps: 0B 01 00 F7 03 00 00 00 00 00 00
+        let unsupported = Data([0x0B, 0x01, 0x00, 0xF7, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        manager.handleControlWrite(unsupported)
+        XCTAssertTrue(channel.capsReplies.isEmpty)
+    }
+
+    func testDifferentSubscriberNeedsItsOwnHello() {
+        let first = UUID(), second = UUID()
+        let hello = WireFixtures.bytes(hex: "01ddccbbaaff0807060504030201")
+        let caps = HealthControlCodec.encode(.caps(version: 2, recordCaps: 1, featureCaps: 0))
+        manager.handleControlWrite(hello, from: first)
+        manager.handleControlWrite(caps, from: second)
+        XCTAssertTrue(channel.capsReplies.isEmpty)
+        manager.handleControlWrite(hello, from: second)
+        manager.handleControlWrite(caps, from: second)
+        XCTAssertEqual(channel.capsReplies.count, 1)
+    }
+
+    func testBatteryReplayPreservesLatestReadingAndAcksExactIDs() {
+        let hello = HealthControlCodec.encode(.hello(installNonce: 1, typeBitmap: 255, cursorRecordId: 1))
+        manager.handleControlWrite(hello)
+        func battery(_ id: UInt64, _ percent: UInt8, _ time: UInt64) -> [UInt8] {
+            [8, 17, 0] + le(id, 8) + [percent] + le(time, 8)
+        }
+        send(batch([battery(1, 22, 3000), battery(2, 12, 2000), battery(3, 92, UInt64(Int64.max))]))
+        XCTAssertEqual(channel.ackBatches, [[1, 2, 3]])
+        XCTAssertEqual(manager.lastBatteryPercent, 22)
+        XCTAssertEqual(manager.lastBatteryDate, Date(timeIntervalSince1970: 3))
+        XCTAssertNil(manager.lastSync, "Display-only battery ACKs cannot indicate a HealthKit save")
+        XCTAssertEqual(manager.recordsWritten, 0)
+        manager.resetLink()
+        XCTAssertEqual(manager.lastBatteryPercent, 22)
+        manager.handleControlWrite(hello)
+        XCTAssertEqual(manager.lastBatteryPercent, 22)
+        manager.handleControlWrite(HealthControlCodec.encode(.hello(installNonce: 2, typeBitmap: 255, cursorRecordId: 1)))
+        XCTAssertNil(manager.lastBatteryPercent)
+        XCTAssertNil(manager.lastBatteryDate)
+    }
+
+    func testTriggerAndAppCachesFollowInstallAcrossRestart() throws {
+        let suite = "caps-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = RemoteAppInfo(packageName: "example.test", label: "Synthetic", standalone: true)
+        defaults.set(try JSONEncoder().encode([app]), forKey: "watchApps")
+        let store = SettingsStore(defaults: defaults)
+        store.selectInstall(.max)
+        XCTAssertTrue(store.watchApps.isEmpty)
+        store.addRemoteTrigger(kind: 0, payload: app.packageName)
+        store.selectInstall(2)
+        store.setWatchApps([app], fetchedAt: Date(timeIntervalSince1970: 1), for: .max)
+        XCTAssertTrue(store.remoteTriggers.isEmpty)
+        XCTAssertTrue(store.watchApps.isEmpty)
+        let restored = SettingsStore(defaults: defaults)
+        XCTAssertEqual(restored.selectedInstallNonce, 2)
+        XCTAssertTrue(restored.remoteTriggers.isEmpty)
+        restored.selectInstall(.max)
+        XCTAssertEqual(restored.watchApps, [app])
+        XCTAssertEqual(restored.remoteTriggers.map(\.payload), [app.packageName])
+        XCTAssertEqual(restored.watchAppsFetchedAt, Date(timeIntervalSince1970: 1))
+    }
+
+    func testLegacyHelloWithoutCapsAdmitsFlightsAndDistance() {
+        // Legacy watch: HELLO only, no CAPS. Tags 9 and 10 still save and ACK.
+        let legacyHello = WireFixtures.bytes(hex: "01ddccbbaaff0807060504030201")
+        manager.handleControlWrite(legacyHello)
+        XCTAssertTrue(channel.capsReplies.isEmpty)
+        send(batch([countRecord(type: 9, id: 7, count: 3), countRecord(type: 10, id: 8, count: 12_345)]))
+        XCTAssertEqual(writer.floorCounts, [3])
+        XCTAssertEqual(writer.distanceCountsCm, [12_345])
+        XCTAssertEqual(channel.ackBatches, [[7, 8]])
+    }
+
+    func testCapsThenFlightsSyncAcksAfterReply() throws {
+        manager.handleControlWrite(WireFixtures.bytes(hex: "01ddccbbaaff0807060504030201"))
+        let offer = try XCTUnwrap(WireFixtures.load().first { $0.name == "watch offer" })
+        manager.handleControlWrite(WireFixtures.bytes(hex: offer.hex))
+        XCTAssertTrue(channel.ackBatches.isEmpty, "a CAPS reply is not an ACK")
+        send(batch([countRecord(type: 9, id: 11, count: 2)]))
+        XCTAssertEqual(channel.ackBatches, [[11]])
+        XCTAssertEqual(writer.floorCounts, [2])
+        let saved = try XCTUnwrap(manager.lastSync)
+        send(batch([countRecord(type: 9, id: 11, count: 2)]))
+        XCTAssertEqual(manager.lastSync, saved, "A replay ACK is not a new save")
+        XCTAssertEqual(manager.recordsWritten, 1)
+    }
+
+    func testPartialWorkoutAndExcludedFlightsAreDroppedUntilNextHello() {
+        let hello = WireFixtures.bytes(hex: "01ddccbbaaff0807060504030201")
+        manager.handleControlWrite(hello)
+        manager.handleControlWrite(HealthControlCodec.encode(.caps(version: 2, recordCaps: 0x218, featureCaps: 1)))
+        XCTAssertEqual(channel.capsReplies.first?.recordCaps, 0x200)
+        XCTAssertEqual(channel.capsReplies.first?.featureCaps, 0)
+        let flights = countRecord(type: 9, id: 7, count: 3)
+        send(batch([flights, countRecord(type: 10, id: 8, count: 12_345)]))
+        XCTAssertTrue(writer.floorCounts.isEmpty)
+        XCTAssertEqual(channel.ackBatches, [[8]])
+        manager.handleControlWrite(hello)
+        send(batch([flights]))
+        XCTAssertEqual(channel.ackBatches, [[8], [7]])
+    }
+}
+
+/// Pure watch battery alert policy: <=20% alerts once per crossing, re-arms at >=25%.
+/// Rejects future, stale (>30 min), invalid (>100%) and out-of-order samples without
+/// changing state. Expectations are derived from the contract, not from the implementation.
+final class WatchBatteryAlertPolicyTests: XCTestCase {
+
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func at(_ secondsBeforeNow: TimeInterval) -> Date {
+        now.addingTimeInterval(-secondsBeforeNow)
+    }
+
+    func testLowBatteryAlertsOncePerCrossing() {
+        var policy = WatchBatteryAlertPolicy()
+        XCTAssertTrue(policy.accept(percent: 20, date: now, now: now))
+        XCTAssertFalse(policy.accept(percent: 19, date: now, now: now))
+        XCTAssertFalse(policy.accept(percent: 20, date: now, now: now))
+    }
+
+    func testAboveThresholdNeverAlerts() {
+        var policy = WatchBatteryAlertPolicy()
+        XCTAssertFalse(policy.accept(percent: 21, date: now, now: now))
+        XCTAssertFalse(policy.accept(percent: 100, date: now, now: now))
+    }
+
+    func testRecoveryAtTwentyFiveRearmsAlert() {
+        var policy = WatchBatteryAlertPolicy()
+        XCTAssertTrue(policy.accept(percent: 20, date: at(10), now: now))
+        XCTAssertFalse(policy.accept(percent: 24, date: at(8), now: now), "24% is not a re-arm")
+        XCTAssertFalse(policy.accept(percent: 20, date: at(7), now: now), "still the same crossing")
+        XCTAssertFalse(policy.accept(percent: 25, date: at(6), now: now))
+        XCTAssertTrue(policy.accept(percent: 20, date: at(5), now: now), "new crossing alerts again")
+    }
+
+    func testFutureSampleIsRejectedWithoutConsumingAlert() {
+        var policy = WatchBatteryAlertPolicy()
+        XCTAssertFalse(policy.accept(percent: 15, date: now.addingTimeInterval(1), now: now))
+        XCTAssertTrue(policy.accept(percent: 15, date: now, now: now))
+    }
+
+    func testStaleSampleBoundaryIsThirtyMinutes() {
+        var policy = WatchBatteryAlertPolicy()
+        XCTAssertFalse(policy.accept(percent: 15, date: at(1_801), now: now), "over 30 min is stale")
+        XCTAssertTrue(policy.accept(percent: 15, date: at(1_800), now: now), "exactly 30 min is fresh")
+    }
+
+    func testStaleRejectionDoesNotConsumeAlert() {
+        var policy = WatchBatteryAlertPolicy()
+        XCTAssertFalse(policy.accept(percent: 15, date: at(3_600), now: now))
+        XCTAssertTrue(policy.accept(percent: 15, date: now, now: now))
+    }
+
+    func testInvalidPercentAboveOneHundredIsRejected() {
+        var policy = WatchBatteryAlertPolicy()
+        XCTAssertFalse(policy.accept(percent: 101, date: now, now: now))
+        XCTAssertTrue(policy.accept(percent: 20, date: now, now: now), "invalid sample left state untouched")
+    }
+
+    func testOutOfOrderSampleCannotRearmAlert() {
+        var policy = WatchBatteryAlertPolicy()
+        XCTAssertTrue(policy.accept(percent: 20, date: at(10), now: now))
+        // Older reading claims recovery; it must not re-arm the alert.
+        XCTAssertFalse(policy.accept(percent: 25, date: at(20), now: now))
+        XCTAssertFalse(policy.accept(percent: 20, date: at(5), now: now))
+    }
+}

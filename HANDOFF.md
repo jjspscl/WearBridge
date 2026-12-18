@@ -13,17 +13,18 @@ Use the fork's `main` as the integration baseline for new topic branches. Build 
 
 - `wearos-app/app/src/main/java/com/wearos/ancsbridge/health` holds HealthServicesCollector, StepsBucket, DailyCounter, Room storage, HealthRecordMapper and HealthTlv. Prefer interval steps. Only fall back to daily steps when interval steps are unsupported. Use daily distance and floors when advertised.
 - `ios-app/AncsBridge/Health` holds the decoder, ACK state and HealthKitWriter. The iPhone acts as the BLE peripheral. The watch writes batches to B6 and subscribes to B5 for acknowledgements. The paired apps use the watch-bridge protocol, not Galaxy Health Bridge's separate GATT server. Health transport requests link encryption.
-- `docs/health/health-ble-protocol.md` preserves the donor protocol and documents the current paired-app contract. Wire is unchanged; tags 9 (whole flights) and 10 (centimetres converted to metres on iOS) are part of it. The 8-bit capability bitmap cannot advertise these, so mixed-version pairs are unsupported until version negotiation exists.
+- [Health protocol](docs/health/health-ble-protocol.md#health-capability-negotiation): v2 follows HELLO with CAPS on B5. Without a reply within five seconds the watch holds tags 9 (whole flights) and 10 (centimetres) until a compatible handshake or expiry. The phone accepts v1.1 watch records after HELLO. B6 data framing is unchanged. Both test suites use `docs/health/fixtures/wire-v2.json`.
 - Current contract: per-install exact saved-ID ACK after persistence (battery IDs included); failed IDs stay queued until a successful retry or the 14-day retention cutoff. Assemble complete workouts before saving and resume failed routes by sync identifier. ACK segments contain at most 20 IDs. The shared characteristic write queue prioritizes interactive actions. Retry sweeps back off from 30 seconds to 15 minutes. A lone collector signal starts a 120-second timer. PING runs every 180 seconds.
+- B5 uses one active subscriber at a time. A replacement subscriber needs its own HELLO. After a missed CAPS reply the watch retains fallback until resubscription. The phone stores triggers and app lists by install nonce. Existing unowned lists remain unassigned: reconnect, refresh the picker and recreate triggers after upgrading. HealthKit permissions remain app-wide. B7 grants still use independent session confirmation.
 - Imports: active energy only (no total calories); walking/running/hiking workout distance suppressed in favour of passive motion; actual sleep stages only; routes already available only. Health Connect provider availability is uncertain and checked at runtime.
 - Passive HR requires foreground and background body-sensor grants on target SDK 35. Room v2 stores unfinished step buckets and the daily high-water marks. Daily totals rebaseline after restart and local midnight; equal, stale and decreasing totals create no records. Activity during downtime or counter resets may be omitted.
 - No sleep inference, ECG or SpO2 implementation is claimed.
 
 ## Companion tools
 
-- See `docs/companion-protocol.md` for the optional encrypted B7 channel and hardware acceptance checks. Watch `tools/` and iOS `AncsBridge/Tools/` share 6–20 byte frames. Compare the decimal code before granting camera, ringing or selected-contact access. B7 has independent peer binding and session recovery; existing health compatibility rules still apply.
-- Watch Tile and short-text complication open Camera & tools. Capture requires an active, visible iPhone preview. A successful capture RESULT follows Photos persistence. Ring alerts expire after 30 seconds; background iPhone alerts depend on notification settings. Selected contacts stay in memory for the session. No reliable incoming number is available for caller matching.
-- Watch Notifications offers Allow/Silent/Block, body hiding and optional searchable session history (50 alerts). Swipes remain local; use explicit ANCS actions. The System tab starts a Live Activity with a Tools shortcut. The embedded WatchStatus target needs its own provisioning and a bundle ID prefixed by the device app's ID. Unsigned simulator builds use the repository's default ID.
+- See `docs/companion-protocol.md` for the optional encrypted B7 channel and hardware acceptance checks. Watch `tools/` and iOS `AncsBridge/Tools/` share 6–20 byte frames. Compare the decimal code before granting camera, ringing or selected-contact access. B7 shares the active companion selection with health and retains separate consent and session recovery.
+- Dedicated Camera, Find Phone and Device Status Tiles and five short-text complications supplement the original Tools shortcuts. Taps navigate only. Capture requires an active, visible iPhone preview. A successful capture RESULT follows Photos persistence. Ring alerts expire after 30 seconds; background iPhone alerts depend on notification settings. Selected contacts stay in memory for the session. No reliable incoming number is available for caller matching.
+- Watch Notifications offers Allow/Silent/Block, body hiding and optional searchable session history (50 alerts). Swipes remain local; use explicit ANCS actions. Home starts a Live Activity with a Tools shortcut. The embedded WatchStatus target needs its own provisioning and a bundle ID prefixed by the device app's ID. Unsigned simulator builds use the repository's default ID.
 
 ## Next session
 
@@ -39,7 +40,71 @@ Test BLE subscriptions with media active, incoming notifications, screen lock, a
 
 ## Validation status
 
-Application and test sources: companion tools 1.1 (build 2), 2026-12-18. Re-run checks after changes to either app.
+### v2.0.0 build 3 — device debugging
+
+- After the watch reinstall and successful reconnect, the user confirmed both apps worked on their devices. This covers basic operation; individual features were not specified.
+- Both app targets, WatchStatus and Wear OS use 2.0.0 (3). Static checks passed. Gradle assembled the debug APK and reused 239 passing JVM tests. Unsigned iOS simulator build and 290 XCTest cases passed. The unsigned host still reported HealthKit authorization error 4.
+- Device builds: APK signature verified. Development-signed iOS app and embedded WatchStatus signatures, device provisioning, matching App Groups and app HealthKit entitlement verified. The connected iPhone upgraded from 1.1 (2) to 2.0.0 (3) and launched. The watch first upgraded from 1.1 (2); on the later requested reinstall Android reported no existing package. The fresh installation read back 2.0.0 (3) and matched the APK checksum. Required Bluetooth and notification grants were present and the foreground service was running.
+- Physical transport: observed MTU 517, ANCS subscription, a disconnect and automatic reconnect, and B5 subscription. Initial B5 writes returned ATT error 8 (insufficient authorization). A subsequent retry succeeded. The active phone selection matched the reinstalled watch's HELLO. Observed an 11-byte control notification consistent with CAPS_REPLY, a successful B6 write, an 18-byte response consistent with a two-ID ACK, successful B7 writes and a later watchdog exchange. No fatal error in the running watch process. The two earlier crash entries predated build 3.
+- Transport evidence does not confirm individual HealthKit saves. The App Group snapshot was not found through device tooling. Check on-device widget rendering, HealthKit attribution and an explicit tool action separately. No store publication or battery comparison performed.
+
+### v2 background work and efficiency (local changes on `6e60ea5`)
+
+- The foreground Home list now uses one CoreBluetooth lookup for all service UUIDs per refresh. Only new or renamed watches trigger persistence. Leaving Home stops the list refresh while companion subscriptions continue independently. Health history coalesces saves, reuses daily chart totals and selects the latest heart rate in one pass.
+- Watch Device Status observes local battery and Room invalidations while started. The queue count reads immediately on entry and at most once per second during sustained writes. Collector transactions include only changed checkpoints and retry failed baseline-only writes on the existing tick. Health Connect looks up only current import candidates in batches of 500. Sampling, poll interval, reconnect, BLE timing, retention and exact-ID ACK rules are unchanged.
+- `bash scripts/test-mac.sh` passed static checks, 239 JVM tests, debug APK assembly, unsigned iOS and WatchStatus compilation, and 290 simulator tests. A synthetic SQLite sweep reset 1,000 marked rows in a 10,000-row queue, updated zero rows on repeat and retained every record. The unsigned simulator still reported HealthKit authorization error 4.
+- No physical battery, background reliability or real HealthKit results yet. Run the [paired comparison](.opencode/docs/validation.md#battery-and-background-comparison) on v1.1 and the candidate before claiming improved endurance or changing radio timing.
+
+### v2 widgets, Tiles and complications (local changes on `6e60ea5`)
+
+- The WatchStatus bundle includes a Live Activity plus Home and Lock Screen status widgets. The app and extension need matching App Group provisioning for `group.$(WEARBRIDGE_BUNDLE_ID)`. The shared file contains only connection state, battery and timestamps. No signing account or profile was changed.
+- `bash scripts/test-mac.sh` passed static checks, 224 JVM tests, debug APK assembly, unsigned iOS and WatchStatus compilation and 288 simulator tests. Built app and embedded extension plists had matching expanded group and bundle prefixes. Entitlement and project lint passed. The simulator still reported HealthKit authorization error 4.
+- No device checks ran. Verify signed App Group access, actual widget and Tile rendering, warm and cold shortcut launches, watch switching, expiry, accessibility and power use. WidgetKit and Wear OS can defer refreshes. See the [device checklist](.opencode/docs/validation.md).
+
+### v2 workout routes (local changes on `6e60ea5`)
+
+- **Health → Workouts → View saved route** loads the exact WearBridge workout and associated route on demand. Checks include app source, selected installation, workout sync ID and matching `-route` ID. The local north-up plot uses an approximate scale without street tiles or a live location request. It splits at invalid fixes and gaps over 120 seconds. The display limit is 100,000 points. No collection, BLE or HealthKit save behavior changed.
+- `bash scripts/test-mac.sh` passed static checks, unsigned iOS and WatchStatus builds and 267 simulator tests, including 26 synthetic route tests. Gradle reused the 217 passing JVM tests and debug APK. Project and plist lint passed. The unsigned host still reported HealthKit authorization error 4.
+- No physical-device checks ran. Verify HealthKit route visibility and association on a signed iPhone, app-switcher privacy, offline rendering, accessibility and large-route performance. Reader tests inject synthetic points and do not exercise a real HealthKit store.
+
+### v2 camera controls (local changes on `6e60ea5`)
+
+- Optional B7 commands 16–21 add camera capabilities, per-request countdown, integer zoom up to 5×, supported photo flash and silent video. The original STATE mask stays unchanged. Video requires a visible, active preview and explicit opt-in on each open. Stop on either device or at 60 seconds. Success waits for Photos; timeouts leave the outcome unknown.
+- `bash scripts/test-mac.sh` passed static checks, 217 JVM tests, debug APK assembly, unsigned iOS and WatchStatus compilation and 241 simulator tests. The unsigned host still reported HealthKit authorization error 4. Protocol tests use synthetic frames; AVFoundation recording and Photos saves were not exercised on hardware.
+- Verify preview and interruption handling, rapid stop/reopen, delayed Photos completion, flash support, lens orientation and still quality in video mode. No microphone permission, installation or release action was added.
+
+### v2 watch notifications and decline replies (local changes on `6e60ea5`)
+
+- Watch Notifications offers opt-in grouping, favorites, timed mute, local quiet hours and per-app channel haptics. Calls keep the existing path. Favorite apps bypass the schedule only. Hide preview clears previously posted non-call alerts and session history. Group summaries share the 20-card budget. Swipe and tap cleanup stay local.
+- Watch Call replies stores up to eight presets locally, independent of the iPhone list. Reply and alert preferences are excluded from Android backup and transfer. The existing Shortcut transport remains unchanged; a watch tap cannot confirm delivery.
+- `bash scripts/test-mac.sh` executed 202 JVM tests, assembled the debug APK and passed unsigned iOS and WatchStatus compilation and 223 simulator tests. The unsigned host still reported HealthKit authorization error 4. Verify channel behavior, group dismissal, DND, alarms, call actions and reply delivery on hardware. No physical-device checks ran.
+
+### v2 Health dashboard (local changes on `6e60ea5`)
+
+- Health history uses paged HealthKit queries scoped to the app source, then checks the selected installation's sync IDs. Daily and monthly summaries include passive activity and the union of measured sleep intervals. The latest heart rate covers 24 hours. Workout details use available statistics only. Goal preferences belong to the saved watch slot. No additional HealthKit read permission or local sample database was added.
+- `bash scripts/test-mac.sh` passed static checks, unsigned iOS and WatchStatus compilation and 223 simulator tests. Gradle reused the 167 passing JVM tests and debug APK. Tests inject synthetic HealthKit pages; a test-only workout initializer emits an iOS 17 deprecation warning. The production writer uses `HKWorkoutBuilder`.
+- The unsigned simulator reported HealthKit authorization error 4. Verify actual own-source visibility, saves, app-switcher privacy, chart accessibility and year-range performance on a signed iPhone.
+
+### v2 watch selection (local changes on `6e60ea5`)
+
+- **Settings → Manage watches** selects one companion central across health, tools, quick replies and optional live call state. Numbered watch slots are independent of system discovery names. Reconnect on the selected watch to complete the switch. Older global Live Call Status must be enabled again per watch.
+- Removal clears the local slot, per-watch trust, permissions and owned trigger/app caches. Unassigned legacy caches can be cleared separately. Saved IDs and nonce ownership digests remain for deduplication. Remote cleanup is unconfirmed; system Bluetooth unpairing remains manual. A changed central identity with an existing nonce pauses health sync.
+- `bash scripts/test-mac.sh` passed offline checks, unsigned iOS and WatchStatus compilation and 198 simulator tests. Gradle reused the 167 passing JVM tests and debug APK. The unsigned simulator reported HealthKit authorization error 4. No hardware installations or real saves ran. After the single-watch baseline, verify two-watch standby, switching under backpressure, app restoration and removal using the [checklist](.opencode/docs/validation.md).
+
+### v2 connectivity and status (local changes on `6e60ea5`)
+
+- `bash scripts/test-mac.sh` passed static checks, 167 JVM tests, debug APK assembly, unsigned simulator build with WatchStatus and 155 XCTest cases. Gradle executed the watch stages and reused them on the final Swift-only rerun. The unsigned simulator reported HealthKit authorization error 4; save tests use mocks.
+- Home distinguishes system Bluetooth discovery from the bridge handshake and marks a signal overdue after six minutes. Battery readings older than 30 minutes are stale. Watch Device Status shows the queue count while open. Sync Now requests a new sweep without changing negotiation or sampling.
+- Opt-in local alerts depend on iOS observing a disconnect and delivering notifications. A reconnect within 60 seconds cancels the disconnect notice. Fresh watch readings at or below 20% alert once per install until at least 25% within the current app run. History is local and capped at 30 entries. Shared diagnostics contain event counts only.
+- Still open: physical repair and notification checks, battery baseline and device verification of switching and removal. No new device builds were installed.
+
+### v2 protocol work (local changes on `6e60ea5`)
+
+- Offline integrity checks and independent little-endian validation of all nine shared vectors passed. Gradle executed 161 JVM tests with no failures or skips and assembled the debug APK.
+- Unsigned iOS and WatchStatus simulator build passed. The default simulator runner exited or hung before connecting on two attempts. Running the same iOS stage on another iOS 26.5 iPhone simulator passed all 144 XCTest cases. Mixed-version tests use synthetic messages and mocked persistence.
+- Physical pairing, mixed-version BLE transfer, subscription handoff, HealthKit persistence and the v1.1 power baseline remain unverified. Keep hardware checks to one watch until the single-watch baseline passes.
+
+### Companion tools 1.1 (build 2), 2026-12-18
 
 - Offline integrity checks passed. A synthetic SQLite check matched migration 1→2 against the Room-generated checkpoint DDL and retained existing queue and source rows. On-device migration remains unverified.
 - `bash scripts/test-mac.sh` passed: 140 watch JVM tests, debug APK assembly, unsigned iOS simulator build with embedded WatchStatus extension and 129 XCTest cases. The unsigned host reported a missing HealthKit entitlement. Tests used synthetic records and mocked saves; physical HealthKit persistence remains unverified.

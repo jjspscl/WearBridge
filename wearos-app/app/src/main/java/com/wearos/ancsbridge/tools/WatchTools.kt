@@ -36,6 +36,19 @@ object WatchTools {
     const val OP_STOP = 8
     const val OP_CONTACT = 9
     const val OP_CLEAR = 10
+    /** Optional v1 camera extras; absent when the phone does not advertise CAMERA_STATE. */
+    const val OP_CAMERA_STATE = 16
+    const val OP_COUNTDOWN = 17
+    const val OP_ZOOM = 18
+    const val OP_FLASH = 19
+    const val OP_VIDEO_START = 20
+    const val OP_VIDEO_STOP = 21
+
+    const val CAM_VIDEO_ARMED = 1
+    const val CAM_RECORDING = 2
+    const val CAM_FLASH_SUPPORTED = 4
+    const val CAM_FLASH_ON = 8
+    const val CAM_BUSY = 16
 
     const val MASK_TRUSTED = 1
     const val MASK_CAMERA_ALLOWED = 2
@@ -51,11 +64,20 @@ object WatchTools {
 
     const val RING_LIMIT_MS = 30_000L
     const val COMMAND_TIMEOUT_MS = 20_000L
+    /** Video START RESULT follows the Photos save: 60 s maximum plus save margin. */
+    const val VIDEO_START_TIMEOUT_MS = 90_000L
+    const val VIDEO_STOP_TIMEOUT_MS = 20_000L
 
     const val LABEL_CAPTURE = "Capture"
     const val LABEL_FLIP = "Flip"
     const val LABEL_CANCEL = "Cancel"
     const val LABEL_RING = "Ring phone"
+    const val LABEL_ZOOM = "Zoom"
+    const val LABEL_FLASH = "Flash"
+    const val LABEL_VIDEO = "Video"
+    const val LABEL_VIDEO_STOP = "Stop video"
+
+    private val EXTRA_LABELS = setOf(LABEL_ZOOM, LABEL_FLASH, LABEL_VIDEO, LABEL_VIDEO_STOP)
 
     private const val MAX_ID = 0xFFFF_FFFFL
     private const val MAX_HELLO_ID = 1_000_000_000
@@ -78,6 +100,25 @@ object WatchTools {
     var ringLocal by mutableStateOf(false)
         private set
     var ringRemote by mutableStateOf(false)
+        private set
+    /** Camera extras are usable only after a CAMERA_STATE for the current HELLO while grant and ready hold. */
+    var cameraExtrasReady by mutableStateOf(false)
+        private set
+    var countdownSeconds by mutableStateOf(0)
+        private set
+    var zoom by mutableStateOf(0)
+        private set
+    var maxZoom by mutableStateOf(0)
+        private set
+    var flashOn by mutableStateOf(false)
+        private set
+    var flashSupported by mutableStateOf(false)
+        private set
+    var isRecording by mutableStateOf(false)
+        private set
+    var videoArmed by mutableStateOf(false)
+        private set
+    var cameraBusy by mutableStateOf(false)
         private set
     val contacts = mutableStateListOf<Contact>()
     /** Outstanding watch commands awaiting RESULT: request ID -> label. */
@@ -109,6 +150,13 @@ object WatchTools {
     fun canFlip(): Boolean = canUse(MASK_CAMERA_ALLOWED)
 
     fun canRing(): Boolean = canUse(MASK_RING_ALLOWED) && !ringRemote
+
+    /** Optional zoom, flash and video controls. Requires the current HELLO's CAMERA_STATE. */
+    fun canExtras(): Boolean = canCapture() && cameraExtrasReady
+
+    fun cameraOccupied(): Boolean = cameraBusy || isRecording || outstanding.values.any {
+        it == LABEL_CAPTURE || it == LABEL_VIDEO || it == LABEL_VIDEO_STOP
+    }
 
     /** Starts a session with a fresh HELLO ID and announces it to the phone. */
     fun connected(context: Context, send: (ByteArray) -> Unit) {
@@ -148,26 +196,57 @@ object WatchTools {
             OP_STOP -> onPhoneStop(frame.id)
             OP_CONTACT -> onContactChunk(frame)
             OP_CLEAR -> onClear(frame.id)
+            OP_CAMERA_STATE -> onCameraState(frame)
+            OP_COUNTDOWN -> onCountdown(frame)
         }
     }
 
     fun startCapture(delaySeconds: Int, count: Int): Boolean {
-        if (!canCapture()) return false
+        if (!canCapture() || cameraOccupied()) return false
         if (delaySeconds !in intArrayOf(0, 3, 10) || count !in intArrayOf(1, 3)) return false
-        if (outstanding.values.any { it == LABEL_CAPTURE }) return false
         return issue(LABEL_CAPTURE, OP_CAPTURE,
             byteArrayOf(delaySeconds.toByte(), count.toByte())) != null
     }
 
     fun startFlip(): Boolean {
-        if (!canFlip()) return false
+        if (!canFlip() || cameraOccupied()) return false
         return issue(LABEL_FLIP, OP_FLIP) != null
     }
 
     /** Cancel is allowed while a capture is pending. */
     fun startCancel(): Boolean {
         if (!canFlip()) return false
-        return issue(LABEL_CANCEL, OP_CANCEL) != null
+        if (issue(LABEL_CANCEL, OP_CANCEL) == null) return false
+        countdownSeconds = 0
+        return true
+    }
+
+    /** Zoom factor in 1..maxZoom. The phone confirms through CAMERA_STATE and RESULT. */
+    fun startZoom(factor: Int): Boolean {
+        if (!canExtras() || cameraOccupied() || factor !in 1..maxZoom || factor !in 1..5) return false
+        if (outstanding.values.any { it == LABEL_ZOOM }) return false
+        return issue(LABEL_ZOOM, OP_ZOOM, byteArrayOf(factor.toByte())) != null
+    }
+
+    /** Requests flash state. Displayed flash changes only after CAMERA_STATE. */
+    fun startFlash(enabled: Boolean): Boolean {
+        if (!canExtras() || cameraOccupied() || !flashSupported) return false
+        if (outstanding.values.any { it == LABEL_FLASH }) return false
+        return issue(LABEL_FLASH, OP_FLASH, byteArrayOf(if (enabled) 1 else 0)) != null
+    }
+
+    /** Silent opt-in video. RESULT follows the Photos save; 90 s budget. */
+    fun startVideo(): Boolean {
+        if (!canExtras() || !videoArmed || cameraOccupied()) return false
+        return issue(LABEL_VIDEO, OP_VIDEO_START, timeoutMs = VIDEO_START_TIMEOUT_MS) != null
+    }
+
+    /** Allowed while recording or while START is pending. Never infers a save from state. */
+    fun stopVideo(): Boolean {
+        if (!canExtras()) return false
+        if (!isRecording && outstanding.values.none { it == LABEL_VIDEO }) return false
+        if (outstanding.values.any { it == LABEL_VIDEO_STOP }) return false
+        return issue(LABEL_VIDEO_STOP, OP_VIDEO_STOP, timeoutMs = VIDEO_STOP_TIMEOUT_MS) != null
     }
 
     /** Rings the phone; result tracked. Auto-stops and notifies phone after 30 seconds. */
@@ -209,6 +288,54 @@ object WatchTools {
             cancelAllTimeouts()
             outstanding.clear()
         }
+        if (!canCapture()) clearCameraExtras()
+    }
+
+    /** CAMERA_STATE is bound to the current HELLO; stale or untrusted frames are ignored. */
+    private fun onCameraState(frame: ToolFrame) {
+        if (frame.id != helloId || frame.payload.size != 3) return
+        if (!canCapture()) {
+            clearCameraExtras()
+            return
+        }
+        val flags = frame.payload[0].toInt() and 0xFF
+        if (flags > 31 || frame.payload[1].toInt() !in 1..5 || frame.payload[2].toInt() !in 1..frame.payload[1].toInt()) return
+        maxZoom = frame.payload[1].toInt() and 0xFF
+        zoom = frame.payload[2].toInt() and 0xFF
+        videoArmed = (flags and CAM_VIDEO_ARMED) != 0
+        isRecording = (flags and CAM_RECORDING) != 0
+        flashSupported = (flags and CAM_FLASH_SUPPORTED) != 0
+        flashOn = (flags and CAM_FLASH_ON) != 0
+        cameraBusy = (flags and CAM_BUSY) != 0
+        cameraExtrasReady = true
+    }
+
+    /** Countdown is tied to the photo request, never the session HELLO. */
+    private fun onCountdown(frame: ToolFrame) {
+        if (!canExtras() || outstanding[frame.id] != LABEL_CAPTURE || outstanding.containsValue(LABEL_CANCEL)) return
+        val seconds = frame.payload.singleOrNull()?.toInt() ?: return
+        if (seconds in 0..10) countdownSeconds = seconds
+    }
+
+    /** Closing the preview can race a submitted Photos save. Keep waiting for
+     * its exact result while the same trusted grant and session still exist. */
+    private fun clearCameraExtras() {
+        cameraExtrasReady = false
+        countdownSeconds = 0
+        zoom = 0
+        maxZoom = 0
+        flashOn = false
+        flashSupported = false
+        isRecording = false
+        videoArmed = false
+        cameraBusy = false
+        val retainVideo = canUse(MASK_CAMERA_ALLOWED)
+        outstanding.filterValues {
+            it in EXTRA_LABELS && !(retainVideo && (it == LABEL_VIDEO || it == LABEL_VIDEO_STOP))
+        }.keys.toList().forEach { id ->
+            cancelTimeout(id)
+            outstanding.remove(id)
+        }
     }
 
     /** RESULT: frame.id is the original watch request ID; payload is one status byte. */
@@ -217,12 +344,15 @@ object WatchTools {
         val code = frame.payload[0].toInt() and 0xFF
         val label = outstanding.remove(frame.id) ?: return
         cancelTimeout(frame.id)
+        if (label == LABEL_CAPTURE) countdownSeconds = 0
         if (label == LABEL_RING && code != RESULT_COMPLETED) {
             ringRemote = false
             handler.removeCallbacks(stopRemoteRunnable)
         }
         if (label == LABEL_CAPTURE && code == RESULT_COMPLETED) vibrateSuccess()
-        lastResult = "$label: ${resultText(code)}"
+        lastResult = if (code == RESULT_COMPLETED && (label == LABEL_VIDEO || label == LABEL_VIDEO_STOP)) {
+            "Video saved to Photos"
+        } else "$label: ${resultText(code)}"
     }
 
     private fun onPhoneRing(id: Long) {
@@ -316,17 +446,23 @@ object WatchTools {
     }
 
     /** Sends a watch command with the next request ID; tracks it when labelled. */
-    private fun issue(label: String?, op: Int, payload: ByteArray = byteArrayOf()): Long? {
+    private fun issue(
+        label: String?,
+        op: Int,
+        payload: ByteArray = byteArrayOf(),
+        timeoutMs: Long = COMMAND_TIMEOUT_MS
+    ): Long? {
         val send = sender ?: return null
         val id = nextCommandId()
         if (label != null) {
             outstanding[id] = label
             val timeout = Runnable {
                 timeouts.remove(id)
+                if (label == LABEL_CAPTURE) countdownSeconds = 0
                 if (outstanding.remove(id) != null) lastResult = "$label: no confirmation; check iPhone"
             }
             timeouts[id] = timeout
-            handler.postDelayed(timeout, COMMAND_TIMEOUT_MS)
+            handler.postDelayed(timeout, timeoutMs)
         }
         send(ToolFrame(op, id, payload).encode())
         return id
@@ -404,6 +540,7 @@ object WatchTools {
         stopLocal()
         handler.removeCallbacks(stopRemoteRunnable)
         ringRemote = false
+        clearCameraExtras()
     }
 
     private fun decodeContact(chunks: List<ByteArray>): Contact? {

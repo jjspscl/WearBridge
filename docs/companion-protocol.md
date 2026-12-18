@@ -14,9 +14,27 @@ Each frame is 6–20 bytes: version 1, opcode, request ID (nonzero unsigned 32-b
 | 7 RING, 8 STOP | either | empty. Stop both local and remote alerts; 30 s maximum. |
 | 9 CONTACT | phone → watch | index byte starting at 0, total chunk count (1–16), 1–12 bytes of UTF-8 `name` + NUL + `number`, same ID throughout. Append one selected contact after full validated reassembly. |
 | 10 CLEAR | phone → watch | empty. Clear all shared contacts. |
+| 16 CAMERA_STATE | phone → watch | HELLO ID. Three bytes: flags (1 video enabled for this preview, 2 recording, 4 photo flash supported, 8 flash on, 16 busy), maximum zoom (1–5), current zoom (1–maximum). |
+| 17 COUNTDOWN | phone → watch | Outstanding CAPTURE ID. Remaining seconds (one byte, 0–10). Zero ends the countdown. |
+| 18 ZOOM | watch → phone | One byte: integer factor 1–5, bounded by the current lens. |
+| 19 FLASH | watch → phone | One byte: 0 off, 1 on for still photos. |
+| 20 VIDEO_START | watch → phone | Empty. Requires visible preview, camera grant and separate opt-in on the phone. Silent recording, up to 60 seconds. |
+| 21 VIDEO_STOP | watch → phone | Empty. Finalize recording and save to Photos. |
 | 126 RESYNC | phone → watch | empty, ID 1. A restored iPhone peripheral requests a fresh HELLO. Drop old grants, commands and contacts before starting over. |
 
 Clear transfers and contacts on disconnect, revoke or new session. Only selected contacts, in memory; no inferred caller identity. No health grants required. Synthetic fixture: capture after 3 seconds, burst of 3, ID 0x12345678 = `01 04 78 56 34 12 03 03`; success = `01 03 78 56 34 12 00`.
+
+### Optional camera controls
+
+The original STATE mask remains unchanged. A trusted, camera-ready session enables additional controls only after CAMERA_STATE with the matching HELLO ID. Legacy watches can ignore the new frames. Example: a video-enabled rear camera with flash available, 5× maximum and 2× selected, HELLO ID 1: `01 10 01 00 00 00 05 05 02`. Countdown ticks and camera state are replaceable during backpressure.
+
+Recording status comes from the iPhone. The VIDEO_START result is deferred until the clip finishes. A watch VIDEO_STOP has its own result for the same save. Neither command may report completed before Photos confirms the save. The watch allows 90 seconds for START and the usual 20 seconds for STOP. A timeout leaves the outcome unknown. No audio is captured. Losing the visible session cancels unsubmitted work. A save already submitted to Photos can finish after closing.
+
+### Selecting a watch
+
+The iPhone routes B5/B6, B7, quick replies and optional live call state through one selected `CBCentral.identifier`. Scanned peripheral names and discovery IDs do not establish this identity. Selection survives link loss and restoration. A standby B7 HELLO can supply a temporary match code only. Selecting its watch does not confirm trust. Confirmed trust and grants persist independently for each central, and live call state defaults to off for each watch.
+
+Switching clears pending notifications on the BLE channels, contact transfers, camera and ring sessions and display state. A new Tools HELLO is requested with RESYNC. Reconnect from the selected watch for a fresh health HELLO. Removing a watch clears local permissions and its installation caches. Remote CLEAR, STATE and trigger replacement are best effort; no remote wipe is implied. System Bluetooth pairing and ANCS remain under OS control.
 
 ## Failure handling and device acceptance
 

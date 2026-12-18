@@ -3,6 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDisplayName</key><string>WearBridge Status</string>
+    <key>WearBridgeWidgetGroup</key><string>group.$(WEARBRIDGE_BUNDLE_ID)</string>
     <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
     <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>

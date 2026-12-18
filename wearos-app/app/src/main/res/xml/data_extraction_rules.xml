@@ -2,10 +2,14 @@
 <!-- The Room sequence and install nonce belong to exactly one installation. -->
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="sharedpref" path="call_reply_settings.xml" />
+        <exclude domain="sharedpref" path="notification_settings.xml" />
         <exclude domain="database" path="health_bridge.db" />
         <exclude domain="sharedpref" path="health_bridge.xml" />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="sharedpref" path="call_reply_settings.xml" />
+        <exclude domain="sharedpref" path="notification_settings.xml" />
         <exclude domain="database" path="health_bridge.db" />
         <exclude domain="sharedpref" path="health_bridge.xml" />
     </device-transfer>

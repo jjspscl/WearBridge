@@ -17,6 +17,7 @@ import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -90,6 +91,19 @@ internal suspend fun <T> importSessions(
     return imported
 }
 
+/** Query the indexed IDs in the current import window only. Keep each query
+ * below SQLite's bind limit. The durable seen ledger is never pruned here. */
+internal suspend fun seenSessionIds(
+    ids: List<String>, lookup: suspend (List<String>) -> List<String>
+): MutableSet<String> {
+    val seen = mutableSetOf<String>()
+    for (batch in ids.distinct().chunked(500)) {
+        currentCoroutineContext().ensureActive()
+        seen.addAll(lookup(batch))
+    }
+    return seen
+}
+
 /**
  * Reads sleep sessions and workouts if a Health Connect provider is available
  * and turns them into health_records for the BLE bridge.
@@ -149,7 +163,9 @@ class HealthConnectReader(
     private val activeCaloriesPermission = HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)
 
     fun start() {
-        pollJob = scope.launch {
+        // Session mapping, GPS chunking and duplicate checks must not occupy
+        // the main dispatcher used by BLE and watch controls.
+        pollJob = scope.launch(Dispatchers.Default) {
             while (isActive) {
                 try {
                     pollOnce()
@@ -188,7 +204,6 @@ class HealthConnectReader(
 
         val now = Instant.now()
         val filter = TimeRangeFilter.between(now.minusSeconds(WINDOW_DAYS * 24 * 3600), now)
-        val seen = seenDao.allIds().toHashSet()
         val grants = WorkoutGrants(
             heartRate = heartRatePermission in granted,
             distance = distancePermission in granted,
@@ -196,8 +211,8 @@ class HealthConnectReader(
         )
 
         // Isolated: a revoked or failing sleep read does not stop exercise import.
-        if (readSleep) runIsolated("sleep") { importSleep(hc, filter, seen) }
-        if (readWorkouts) runIsolated("exercise") { importWorkouts(hc, filter, seen, grants) }
+        if (readSleep) runIsolated("sleep") { importSleep(hc, filter) }
+        if (readWorkouts) runIsolated("exercise") { importWorkouts(hc, filter, grants) }
     }
 
     /** Runs one metric's import and returns the number of records committed. */
@@ -212,12 +227,12 @@ class HealthConnectReader(
         }
     }
 
-    private suspend fun importSleep(hc: HealthConnectClient, filter: TimeRangeFilter, seen: MutableSet<String>): Int {
+    private suspend fun importSleep(hc: HealthConnectClient, filter: TimeRangeFilter): Int {
         val sessions = readAll<SleepSessionRecord>(hc, filter, emptySet())
         return importSessions(
             sessions = sessions,
             idOf = { it.metadata.id },
-            seen = seen,
+            seen = seenSessionIds(sessions.map { it.metadata.id }, seenDao::existingIds),
             build = { sleepEntities(it) },
             commit = { entities, id -> dao.importAtomic(entities, SeenHcRecord(id)) },
             signal = onRecordsAvailable
@@ -227,14 +242,13 @@ class HealthConnectReader(
     private suspend fun importWorkouts(
         hc: HealthConnectClient,
         filter: TimeRangeFilter,
-        seen: MutableSet<String>,
         grants: WorkoutGrants
     ): Int {
         val sessions = readAll<ExerciseSessionRecord>(hc, filter, emptySet())
         return importSessions(
             sessions = sessions,
             idOf = { it.metadata.id },
-            seen = seen,
+            seen = seenSessionIds(sessions.map { it.metadata.id }, seenDao::existingIds),
             build = { buildWorkoutRecords(hc, it, grants) },
             commit = { entities, id -> dao.importAtomic(entities, SeenHcRecord(id)) },
             signal = onRecordsAvailable

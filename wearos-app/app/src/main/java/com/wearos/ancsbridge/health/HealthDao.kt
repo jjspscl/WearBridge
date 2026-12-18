@@ -101,7 +101,7 @@ interface HealthDao {
     @Query("UPDATE health_records SET sent_at = NULL WHERE record_id IN (:ids)")
     suspend fun clearSentFor(ids: List<Long>)
 
-    @Query("UPDATE health_records SET sent_at = NULL")
+    @Query("UPDATE health_records SET sent_at = NULL WHERE sent_at IS NOT NULL")
     suspend fun clearAllSent()
 
     @Query("DELETE FROM health_records WHERE record_id IN (:ids)")
@@ -109,6 +109,10 @@ interface HealthDao {
 
     @Query("SELECT COUNT(*) FROM health_records WHERE sent_at IS NULL")
     suspend fun unsentCount(): Int
+
+    /** Every buffered row awaiting an ACK, including held and sent-but-unacknowledged rows. */
+    @Query("SELECT COUNT(*) FROM health_records")
+    suspend fun bufferedCount(): Int
 
     @Query("DELETE FROM health_records")
     suspend fun deleteAll()
@@ -171,8 +175,8 @@ interface SeenHcDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(records: List<SeenHcRecord>)
 
-    @Query("SELECT hc_record_id FROM seen_hc_records")
-    suspend fun allIds(): List<String>
+    @Query("SELECT hc_record_id FROM seen_hc_records WHERE hc_record_id IN (:ids)")
+    suspend fun existingIds(ids: List<String>): List<String>
 }
 
 @Database(

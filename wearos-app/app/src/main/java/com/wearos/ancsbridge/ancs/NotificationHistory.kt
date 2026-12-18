@@ -23,6 +23,7 @@ class NotificationHistory(private val capacity: Int = DEFAULT_CAPACITY) {
     val size: Int get() = entries.size
 
     fun add(entry: HistoryEntry) {
+        entries.removeAll { it.uid == entry.uid }
         entries.addFirst(entry)
         while (entries.size > capacity) entries.removeLast()
     }
@@ -35,11 +36,17 @@ class NotificationHistory(private val capacity: Int = DEFAULT_CAPACITY) {
 
     fun clear() = entries.clear()
 
+    fun removeApp(appId: String) { entries.removeAll { it.appId == appId } }
+
     companion object {
         const val DEFAULT_CAPACITY = 50
         const val MAX_QUERY_LENGTH = 64
     }
 }
+
+/** Stable grouping of the already-filtered, newest-first session list. */
+fun groupHistory(entries: List<HistoryEntry>, favorites: Set<String>): List<List<HistoryEntry>> =
+    entries.groupBy { it.appId }.values.sortedByDescending { it.first().appId in favorites }
 
 /**
  * Case-insensitive substring match over app name, title and body. Blank query returns the

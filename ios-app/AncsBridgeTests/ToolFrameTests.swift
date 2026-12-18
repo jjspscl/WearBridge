@@ -136,6 +136,73 @@ final class ToolFrameTests: XCTestCase {
 
         XCTAssertNil(ToolFrame.decode(data))
     }
+
+    // MARK: camera extension ops 16..21 (decimal). B7 v1 layout unchanged.
+
+    func testCameraExtensionOpcodesMapToNamedCases() {
+        XCTAssertEqual(ToolOp(rawValue: 16), .cameraState)
+        XCTAssertEqual(ToolOp(rawValue: 17), .countdown)
+        XCTAssertEqual(ToolOp(rawValue: 18), .zoom)
+        XCTAssertEqual(ToolOp(rawValue: 19), .flash)
+        XCTAssertEqual(ToolOp(rawValue: 20), .videoStart)
+        XCTAssertEqual(ToolOp(rawValue: 21), .videoStop)
+        XCTAssertNil(ToolOp(rawValue: 15))
+        XCTAssertNil(ToolOp(rawValue: 22))
+    }
+
+    func testCameraExtensionFixturesEncode() {
+        XCTAssertEqual(frame(16, 1, [31, 5, 5]).data, bytes("01 10 01 00 00 00 1f 05 05"))
+        XCTAssertEqual(frame(17, 7, [10]).data, bytes("01 11 07 00 00 00 0a"))
+        XCTAssertEqual(frame(18, 2, [3]).data, bytes("01 12 02 00 00 00 03"))
+        XCTAssertEqual(frame(19, 3, [1]).data, bytes("01 13 03 00 00 00 01"))
+        XCTAssertEqual(frame(20, 4).data, bytes("01 14 04 00 00 00"))
+        XCTAssertEqual(frame(21, 5).data, bytes("01 15 05 00 00 00"))
+    }
+
+    func testCameraExtensionFixturesDecode() {
+        XCTAssertEqual(ToolFrame.decode(bytes("01 10 01 00 00 00 1f 05 05")), frame(16, 1, [31, 5, 5]))
+        XCTAssertEqual(ToolFrame.decode(bytes("01 11 07 00 00 00 0a")), frame(17, 7, [10]))
+        XCTAssertEqual(ToolFrame.decode(bytes("01 12 02 00 00 00 03")), frame(18, 2, [3]))
+        XCTAssertEqual(ToolFrame.decode(bytes("01 13 03 00 00 00 01")), frame(19, 3, [1]))
+        XCTAssertEqual(ToolFrame.decode(bytes("01 14 04 00 00 00")), frame(20, 4))
+        XCTAssertEqual(ToolFrame.decode(bytes("01 15 05 00 00 00")), frame(21, 5))
+    }
+
+    func testCameraExtensionBoundaryPayloadsDecode() {
+        XCTAssertNotNil(ToolFrame.decode(bytes("01 10 01 00 00 00 00 01 01")))
+        XCTAssertNotNil(ToolFrame.decode(bytes("01 10 01 00 00 00 1f 05 01")))
+        XCTAssertNotNil(ToolFrame.decode(bytes("01 11 01 00 00 00 00")))
+        XCTAssertNotNil(ToolFrame.decode(bytes("01 11 01 00 00 00 0a")))
+        XCTAssertNotNil(ToolFrame.decode(bytes("01 12 01 00 00 00 01")))
+        XCTAssertNotNil(ToolFrame.decode(bytes("01 12 01 00 00 00 05")))
+        XCTAssertNotNil(ToolFrame.decode(bytes("01 13 01 00 00 00 00")))
+        XCTAssertNotNil(ToolFrame.decode(bytes("01 13 01 00 00 00 01")))
+    }
+
+    func testCameraStateOutsideFlagsZoomBoundsOrSizeIsRejected() {
+        XCTAssertNil(ToolFrame.decode(bytes("01 10 01 00 00 00 20 05 05"))) // flags > 31
+        XCTAssertNil(ToolFrame.decode(bytes("01 10 01 00 00 00 00 00 00"))) // maxZoom 0
+        XCTAssertNil(ToolFrame.decode(bytes("01 10 01 00 00 00 00 06 01"))) // maxZoom 6
+        XCTAssertNil(ToolFrame.decode(bytes("01 10 01 00 00 00 00 05 00"))) // zoom 0
+        XCTAssertNil(ToolFrame.decode(bytes("01 10 01 00 00 00 00 03 04"))) // zoom > maxZoom
+        XCTAssertNil(ToolFrame.decode(bytes("01 10 01 00 00 00 00 05"))) // short
+        XCTAssertNil(ToolFrame.decode(bytes("01 10 01 00 00 00 00 05 05 00"))) // long
+    }
+
+    func testCountdownZoomFlashAndVideoInvalidPayloadsAreRejected() {
+        XCTAssertNil(ToolFrame.decode(bytes("01 11 01 00 00 00 0b"))) // countdown 11
+        XCTAssertNil(ToolFrame.decode(bytes("01 11 01 00 00 00 ff")))
+        XCTAssertNil(ToolFrame.decode(bytes("01 11 01 00 00 00")))
+        XCTAssertNil(ToolFrame.decode(bytes("01 11 01 00 00 00 0a 0a")))
+        XCTAssertNil(ToolFrame.decode(bytes("01 12 01 00 00 00 00"))) // zoom 0
+        XCTAssertNil(ToolFrame.decode(bytes("01 12 01 00 00 00 06"))) // zoom 6
+        XCTAssertNil(ToolFrame.decode(bytes("01 12 01 00 00 00")))
+        XCTAssertNil(ToolFrame.decode(bytes("01 12 01 00 00 00 01 01")))
+        XCTAssertNil(ToolFrame.decode(bytes("01 13 01 00 00 00 02"))) // flash 2
+        XCTAssertNil(ToolFrame.decode(bytes("01 13 01 00 00 00")))
+        XCTAssertNil(ToolFrame.decode(bytes("01 14 01 00 00 00 00"))) // video start: no payload
+        XCTAssertNil(ToolFrame.decode(bytes("01 15 01 00 00 00 00"))) // video stop: no payload
+    }
 }
 
 /// Per-connection ordering: first command must be HELLO, then strictly increasing IDs.
@@ -240,6 +307,193 @@ final class ToolSessionTests: XCTestCase {
         var second = ToolSession()
         XCTAssertTrue(second.accept(frame(1, 1)))
         XCTAssertTrue(second.accept(frame(4, 2, [0, 1])))
+    }
+
+    func testCameraExtensionOpsAcceptedFromWatchAfterHello() {
+        var session = ToolSession()
+        XCTAssertTrue(session.accept(frame(1, 1)))
+
+        XCTAssertTrue(session.accept(frame(18, 2, [3])))
+        XCTAssertTrue(session.accept(frame(19, 3, [1])))
+        XCTAssertTrue(session.accept(frame(20, 4)))
+        XCTAssertTrue(session.accept(frame(21, 5)))
+    }
+
+    func testCameraExtensionIdsMustIncreaseAndDuplicatesAreRejected() {
+        var session = ToolSession()
+        XCTAssertTrue(session.accept(frame(1, 1)))
+        XCTAssertTrue(session.accept(frame(20, 4)))
+
+        XCTAssertFalse(session.accept(frame(21, 4)))
+        XCTAssertFalse(session.accept(frame(18, 3, [1])))
+        XCTAssertTrue(session.accept(frame(21, 5)))
+    }
+
+    func testPhoneOnlyCameraOpsAreRejectedFromWatchWithoutAdvancing() {
+        var session = ToolSession()
+        XCTAssertTrue(session.accept(frame(1, 1)))
+
+        XCTAssertFalse(session.accept(frame(16, 2, [31, 5, 5])))
+        XCTAssertFalse(session.accept(frame(17, 2, [10])))
+        XCTAssertTrue(session.accept(frame(18, 2, [1])))
+    }
+
+    func testCameraExtensionOpsBeforeHelloAreRejected() {
+        var session = ToolSession()
+
+        XCTAssertFalse(session.accept(frame(18, 1, [2])))
+        XCTAssertFalse(session.accept(frame(20, 1)))
+        XCTAssertTrue(session.accept(frame(1, 1)))
+    }
+}
+
+/// Camera extension commands (ZOOM 18, FLASH 19, VIDEO_START 20, VIDEO_STOP 21) from the watch.
+/// Phone-only ops 16 and 17 never reach handlers. Main actor, isolated defaults, no hardware.
+@MainActor
+final class CompanionToolsCameraExtensionTests: XCTestCase {
+
+    private var suiteName = ""
+    private var defaults: UserDefaults!
+    private var sent: [ToolFrame] = []
+
+    private let peerA = UUID(uuidString: "00000000-0000-0000-0000-0000000000A4")!
+    private let peerB = UUID(uuidString: "00000000-0000-0000-0000-0000000000B4")!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "CompanionToolsCameraExtensionTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
+        sent = []
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        super.tearDown()
+    }
+
+    private func makeTools(trusted: UUID? = nil, grants: ToolGrants = .none) -> CompanionTools {
+        let store = ToolTrustStore(defaults: defaults)
+        store.trustedPeer = trusted
+        store.grants = grants
+        let tools = CompanionTools(store: store)
+        tools.send = { [unowned self] frame in self.sent.append(frame) }
+        return tools
+    }
+
+    private func connect(_ tools: CompanionTools, _ peer: UUID, helloID: UInt32 = 1) {
+        tools.receive(ToolFrame(op: ToolOp.hello.rawValue, id: helloID, payload: []), peer: peer)
+    }
+
+    private func command(_ tools: CompanionTools, _ op: ToolOp, _ id: UInt32,
+                         _ payload: [UInt8] = [], from peer: UUID) {
+        tools.receive(ToolFrame(op: op.rawValue, id: id, payload: payload), peer: peer)
+    }
+
+    private func results() -> [ToolFrame] {
+        sent.filter { $0.op == ToolOp.result.rawValue }
+    }
+
+    private func resultCodes() -> [UInt8] {
+        results().compactMap { $0.payload.first }
+    }
+
+    func testExtensionsWithoutGrantAreDenied() {
+        let tools = makeTools(trusted: peerA)
+        connect(tools, peerA)
+
+        command(tools, .zoom, 2, [2], from: peerA)
+        command(tools, .flash, 3, [1], from: peerA)
+        command(tools, .videoStart, 4, from: peerA)
+        command(tools, .videoStop, 5, from: peerA)
+
+        XCTAssertEqual(results().map(\.id), [2, 3, 4, 5])
+        XCTAssertEqual(resultCodes(), [1, 1, 1, 1]) // denied
+        XCTAssertFalse(tools.captureActive)
+    }
+
+    func testGrantedButClosedExtensionsAreUnavailable() {
+        let tools = makeTools(trusted: peerA, grants: ToolGrants(camera: true))
+        connect(tools, peerA)
+
+        command(tools, .zoom, 2, [2], from: peerA)
+        command(tools, .flash, 3, [1], from: peerA)
+        command(tools, .videoStart, 4, from: peerA)
+        command(tools, .videoStop, 5, from: peerA)
+
+        XCTAssertEqual(resultCodes(), [2, 2, 2, 2]) // unavailable
+    }
+
+    func testClosedPreviewCannotArmOrCapture() {
+        let camera = ToolCameraController()
+        camera.setVideoArmed(true)
+        XCTAssertFalse(camera.videoArmed)
+        XCTAssertFalse(camera.isRecording)
+        XCTAssertFalse(camera.isReady)
+        var results: [ToolResultCode] = []
+        camera.startVideo { results.append($0) }
+        camera.stopVideo { results.append($0) }
+        camera.setZoom(2) { results.append($0) }
+        camera.capture(delay: 3, count: 1) { results.append($0) }
+        XCTAssertEqual(camera.setFlash(true), .unavailable)
+        camera.close()
+        XCTAssertEqual(results, Array(repeating: .unavailable, count: 4))
+        XCTAssertFalse(camera.isBusy)
+        XCTAssertEqual(camera.countdownSeconds, 0)
+    }
+
+    func testInvalidatedCaptureCannotBeReactivatedByNewRequest() {
+        let first = CameraCapturePermit()
+        XCTAssertTrue(first.isValid)
+        first.invalidate()
+        let second = CameraCapturePermit()
+        XCTAssertFalse(first.isValid)
+        XCTAssertTrue(second.isValid)
+    }
+
+    func testMalformedExtensionPayloadsFailBeforeGrantCheck() {
+        let tools = makeTools(trusted: peerA, grants: ToolGrants(camera: true))
+        connect(tools, peerA)
+
+        command(tools, .zoom, 2, [0], from: peerA)
+        command(tools, .zoom, 3, [6], from: peerA)
+        command(tools, .flash, 4, [2], from: peerA)
+        command(tools, .videoStart, 5, [0], from: peerA)
+
+        XCTAssertEqual(resultCodes(), [3, 3, 3, 3]) // failed
+    }
+
+    func testPhoneOnlyExtensionOpsFromWatchAreIgnoredWithoutAdvancing() {
+        let tools = makeTools(trusted: peerA, grants: ToolGrants(camera: true))
+        connect(tools, peerA)
+
+        command(tools, .cameraState, 2, [31, 5, 5], from: peerA)
+        command(tools, .countdown, 3, [5], from: peerA)
+        XCTAssertTrue(results().isEmpty)
+        XCTAssertFalse(tools.captureActive)
+
+        command(tools, .zoom, 2, [2], from: peerA)
+        XCTAssertEqual(resultCodes(), [2]) // unavailable, ID 2 still usable
+    }
+
+    func testDuplicateAndOlderExtensionIdsAreIgnored() {
+        let tools = makeTools(trusted: peerA, grants: ToolGrants(camera: true))
+        connect(tools, peerA, helloID: 1)
+
+        command(tools, .zoom, 4, [2], from: peerA)
+        command(tools, .zoom, 4, [3], from: peerA)
+        command(tools, .flash, 3, [1], from: peerA)
+
+        XCTAssertEqual(results().map(\.id), [4])
+    }
+
+    func testExtensionsFromNonConnectedPeerAreIgnored() {
+        let tools = makeTools(trusted: peerA, grants: ToolGrants(camera: true))
+        connect(tools, peerA, helloID: 1)
+
+        command(tools, .videoStart, 2, from: peerB)
+
+        XCTAssertTrue(results().isEmpty)
     }
 }
 
@@ -820,5 +1074,468 @@ final class CompanionToolsTests: XCTestCase {
         XCTAssertFalse(tools.addContact(name: "A\0B", number: "+15550100"))
         XCTAssertTrue(contactFrames().isEmpty)
         XCTAssertTrue(tools.selectedContacts.isEmpty)
+    }
+}
+
+/// Per-watch consent in ToolTrustStore. Selection never grants trust: only the `trustedPeer`
+/// setter confirms a peer. Isolated UserDefaults suite per test; synthetic UUIDs only.
+final class ToolTrustStoreWatchTests: XCTestCase {
+
+    private var suiteName = ""
+    private var defaults: UserDefaults!
+
+    private let peerA = UUID(uuidString: "00000000-0000-0000-0000-0000000000A2")!
+    private let peerB = UUID(uuidString: "00000000-0000-0000-0000-0000000000B2")!
+    private let peerC = UUID(uuidString: "00000000-0000-0000-0000-0000000000C2")!
+
+    private let legacyPeerKey = "companionTools.trustedPeer.v1"
+    private let legacyGrantsKey = "companionTools.grants.v1"
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "ToolTrustStoreWatchTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        super.tearDown()
+    }
+
+    /// Confirms `peer` the way the UI does: select, then persist trust.
+    private func confirm(_ store: ToolTrustStore, _ peer: UUID, grants: ToolGrants = .none) {
+        store.selectWatch(peer)
+        store.trustedPeer = peer
+        store.grants = grants
+    }
+
+    // MARK: selection does not trust
+
+    func testSelectingUnconfirmedWatchDoesNotTrust() {
+        let store = ToolTrustStore(defaults: defaults)
+
+        store.selectWatch(peerA)
+
+        XCTAssertEqual(store.selectedPeer, peerA)
+        XCTAssertNil(store.trustedPeer)
+        XCTAssertEqual(store.grants, .none)
+        XCTAssertNil(ToolTrustStore(defaults: defaults).trustedPeer)
+    }
+
+    func testGrantsWithoutConfirmationAreNotStored() {
+        let store = ToolTrustStore(defaults: defaults)
+        store.selectWatch(peerA)
+
+        store.grants = ToolGrants(camera: true, ring: true, contacts: true)
+
+        XCTAssertEqual(store.grants, .none)
+        XCTAssertNil(ToolTrustStore(defaults: defaults).trustedPeer)
+        XCTAssertEqual(defaults.dictionary(forKey: "companionTools.peerTrust.v2") as? [String: Int] ?? [:], [:])
+    }
+
+    func testConfirmationRequiresSetterAfterSelect() {
+        let store = ToolTrustStore(defaults: defaults)
+        store.selectWatch(peerA)
+        XCTAssertNil(store.trustedPeer)
+
+        store.trustedPeer = peerA
+        store.grants = ToolGrants(camera: true)
+
+        XCTAssertEqual(store.trustedPeer, peerA)
+        XCTAssertEqual(store.grants, ToolGrants(camera: true))
+    }
+
+    func testSelectWatchSwitchesTrustedPeerAndNilClearsIt() {
+        let store = ToolTrustStore(defaults: defaults)
+        confirm(store, peerA)
+        confirm(store, peerB)
+        XCTAssertEqual(store.trustedPeer, peerB)
+
+        store.selectWatch(peerA)
+        XCTAssertEqual(store.trustedPeer, peerA)
+
+        store.selectWatch(nil)
+        XCTAssertNil(store.selectedPeer)
+        XCTAssertNil(store.trustedPeer)
+        XCTAssertEqual(store.grants, .none)
+    }
+
+    func testGrantsAreScopedToSelectedWatch() {
+        let store = ToolTrustStore(defaults: defaults)
+        confirm(store, peerA, grants: ToolGrants(camera: true))
+        confirm(store, peerB, grants: ToolGrants(ring: true))
+
+        store.selectWatch(peerA)
+        XCTAssertEqual(store.grants, ToolGrants(camera: true))
+        store.selectWatch(peerB)
+        XCTAssertEqual(store.grants, ToolGrants(ring: true))
+    }
+
+    // MARK: restart and persisted selection
+
+    func testRestartWithTwoWatchesDoesNotTrustUntilSelected() {
+        let store = ToolTrustStore(defaults: defaults)
+        confirm(store, peerA, grants: ToolGrants(contacts: true))
+        confirm(store, peerB)
+
+        let restored = ToolTrustStore(defaults: defaults)
+
+        XCTAssertNil(restored.selectedPeer)
+        XCTAssertNil(restored.trustedPeer)
+        XCTAssertFalse(restored.selectionIsExplicit)
+    }
+
+    func testRestartAppliesPersistedSelectionOnlyAfterSelectWatch() {
+        let store = ToolTrustStore(defaults: defaults)
+        confirm(store, peerA, grants: ToolGrants(contacts: true))
+        confirm(store, peerB, grants: ToolGrants(ring: true))
+        store.selectWatch(peerA)
+
+        let restored = ToolTrustStore(defaults: defaults)
+        restored.selectWatch(peerA)
+
+        XCTAssertTrue(restored.selectionIsExplicit)
+        XCTAssertEqual(restored.trustedPeer, peerA)
+        XCTAssertEqual(restored.grants, ToolGrants(contacts: true))
+    }
+
+    // MARK: forget
+
+    func testForgetInactiveWatchKeepsActiveSelectionAndGrants() {
+        let store = ToolTrustStore(defaults: defaults)
+        confirm(store, peerA, grants: ToolGrants(camera: true))
+        confirm(store, peerB, grants: ToolGrants(ring: true))
+
+        store.forgetWatch(peerA)
+
+        XCTAssertEqual(store.trustedPeer, peerB)
+        XCTAssertEqual(store.grants, ToolGrants(ring: true))
+    }
+
+    func testForgetActiveWatchClearsSelectionWithoutAutoSelection() {
+        let store = ToolTrustStore(defaults: defaults)
+        confirm(store, peerA, grants: ToolGrants(camera: true))
+        confirm(store, peerB, grants: ToolGrants(ring: true))
+
+        store.forgetWatch(peerB)
+
+        XCTAssertNil(store.selectedPeer)
+        XCTAssertNil(store.trustedPeer)
+        XCTAssertEqual(store.grants, .none)
+        XCTAssertNil(ToolTrustStore(defaults: defaults).trustedPeer)
+    }
+
+    func testForgottenWatchDoesNotRevokeGrantsOnReselect() {
+        let store = ToolTrustStore(defaults: defaults)
+        confirm(store, peerA, grants: ToolGrants(camera: true, contacts: true))
+        store.forgetWatch(peerA)
+
+        store.selectWatch(peerA)
+
+        XCTAssertNil(store.trustedPeer)
+        XCTAssertEqual(store.grants, .none)
+    }
+
+    // MARK: clear
+
+    func testClearAffectsCurrentWatchOnly() {
+        let store = ToolTrustStore(defaults: defaults)
+        confirm(store, peerA, grants: ToolGrants(camera: true))
+        confirm(store, peerB, grants: ToolGrants(ring: true))
+
+        store.clear()
+
+        XCTAssertNil(store.trustedPeer)
+        XCTAssertEqual(store.grants, .none)
+
+        store.selectWatch(peerA)
+        XCTAssertEqual(store.grants, ToolGrants(camera: true))
+    }
+
+    // MARK: legacy migration
+
+    func testLegacySingleWatchMigratesOnceAndRemovesLegacyKeys() {
+        defaults.set(peerA.uuidString, forKey: legacyPeerKey)
+        defaults.set(ToolGrants(camera: true, contacts: true).bits, forKey: legacyGrantsKey)
+
+        let store = ToolTrustStore(defaults: defaults)
+        store.selectWatch(peerA)
+
+        XCTAssertEqual(store.trustedPeer, peerA)
+        XCTAssertEqual(store.grants, ToolGrants(camera: true, contacts: true))
+        XCTAssertNil(defaults.object(forKey: legacyPeerKey))
+        XCTAssertNil(defaults.object(forKey: legacyGrantsKey))
+    }
+
+    func testLegacyMigrationDoesNotGiveOtherWatchesGrants() {
+        defaults.set(peerA.uuidString, forKey: legacyPeerKey)
+        defaults.set(ToolGrants(ring: true).bits, forKey: legacyGrantsKey)
+        _ = ToolTrustStore(defaults: defaults)
+
+        let store = ToolTrustStore(defaults: defaults)
+        confirm(store, peerB)
+
+        store.selectWatch(peerB)
+        XCTAssertEqual(store.grants, .none)
+        store.selectWatch(peerA)
+        XCTAssertEqual(store.grants, ToolGrants(ring: true))
+    }
+
+    func testMigrationIsIdempotentAndExistingRecordWins() {
+        defaults.set(peerA.uuidString, forKey: legacyPeerKey)
+        defaults.set(ToolGrants(camera: true).bits, forKey: legacyGrantsKey)
+        let first = ToolTrustStore(defaults: defaults)
+        confirm(first, peerA, grants: ToolGrants(contacts: true))
+
+        defaults.set(peerA.uuidString, forKey: legacyPeerKey)
+        defaults.set(ToolGrants(camera: true).bits, forKey: legacyGrantsKey)
+        let second = ToolTrustStore(defaults: defaults)
+        second.selectWatch(peerA)
+
+        XCTAssertEqual(second.grants, ToolGrants(contacts: true))
+        XCTAssertNil(defaults.object(forKey: legacyPeerKey))
+        XCTAssertNil(defaults.object(forKey: legacyGrantsKey))
+    }
+
+    func testLegacyGrantsWithoutPeerAreDroppedWithoutTrust() {
+        defaults.set(ToolGrants(camera: true).bits, forKey: legacyGrantsKey)
+
+        let store = ToolTrustStore(defaults: defaults)
+        store.selectWatch(peerC)
+
+        XCTAssertNil(store.trustedPeer)
+        XCTAssertEqual(store.grants, .none)
+        XCTAssertNil(defaults.object(forKey: legacyGrantsKey))
+    }
+
+    // MARK: isolation
+
+    func testNoGrantLeaksAcrossSuites() throws {
+        let otherSuite = "ToolTrustStoreWatchTests.other.\(UUID().uuidString)"
+        let other = try XCTUnwrap(UserDefaults(suiteName: otherSuite))
+        defer { other.removePersistentDomain(forName: otherSuite) }
+        confirm(ToolTrustStore(defaults: defaults), peerA, grants: ToolGrants(camera: true, ring: true, contacts: true))
+
+        let fresh = ToolTrustStore(defaults: other)
+        fresh.selectWatch(peerA)
+
+        XCTAssertNil(fresh.trustedPeer)
+        XCTAssertEqual(fresh.grants, .none)
+    }
+}
+
+/// CompanionTools with explicit selection: other peers are rejected, switching clears transient state,
+/// and selecting an unconfirmed watch never trusts it. Main actor. Isolated UserDefaults per test.
+/// Never calls ring.start() or camera capture, so no hardware or permission prompts.
+@MainActor
+final class CompanionToolsSelectionTests: XCTestCase {
+
+    private var suiteName = ""
+    private var defaults: UserDefaults!
+    private var sent: [ToolFrame] = []
+    private var discarded: [UInt32] = []
+
+    private let peerA = UUID(uuidString: "00000000-0000-0000-0000-0000000000A3")!
+    private let peerB = UUID(uuidString: "00000000-0000-0000-0000-0000000000B3")!
+
+    override func setUp() {
+        super.setUp()
+        suiteName = "CompanionToolsSelectionTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suiteName)!
+        sent = []
+        discarded = []
+    }
+
+    override func tearDown() {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        super.tearDown()
+    }
+
+    private func makeTools(_ store: ToolTrustStore? = nil) -> CompanionTools {
+        let tools = CompanionTools(store: store ?? ToolTrustStore(defaults: defaults))
+        tools.send = { [unowned self] frame in self.sent.append(frame) }
+        tools.discardContact = { [unowned self] id in self.discarded.append(id) }
+        return tools
+    }
+
+    private func connect(_ tools: CompanionTools, _ peer: UUID, helloID: UInt32 = 1) {
+        tools.receive(ToolFrame(op: ToolOp.hello.rawValue, id: helloID, payload: []), peer: peer)
+    }
+
+    private func command(_ tools: CompanionTools, _ op: ToolOp, _ id: UInt32,
+                         _ payload: [UInt8] = [], from peer: UUID) {
+        tools.receive(ToolFrame(op: op.rawValue, id: id, payload: payload), peer: peer)
+    }
+
+    private func results() -> [ToolFrame] {
+        sent.filter { $0.op == ToolOp.result.rawValue }
+    }
+
+    /// Persists trust for both peers through the store, as the confirmation UI would.
+    private func trustBoth(grantsA: ToolGrants = .none, grantsB: ToolGrants = .none) {
+        let store = ToolTrustStore(defaults: defaults)
+        store.selectWatch(peerA)
+        store.trustedPeer = peerA
+        store.grants = grantsA
+        store.selectWatch(peerB)
+        store.trustedPeer = peerB
+        store.grants = grantsB
+    }
+
+    // MARK: selection never trusts
+
+    func testSelectingUnconfirmedWatchShowsConfirmationNotTrust() {
+        let tools = makeTools()
+        tools.selectWatch(peerA)
+
+        connect(tools, peerA, helloID: 0x42)
+
+        XCTAssertEqual(tools.pendingPeer, peerA)
+        XCTAssertFalse(tools.sessionTrusted)
+        XCTAssertNil(tools.trustedPeer)
+        XCTAssertEqual(tools.grants, .none)
+    }
+
+    func testGrantToggleBeforeConfirmationIsIgnored() {
+        let tools = makeTools()
+        tools.selectWatch(peerA)
+        connect(tools, peerA)
+
+        tools.setGrant(.camera, true)
+        tools.setGrant(.contacts, true)
+
+        XCTAssertEqual(tools.grants, .none)
+        XCTAssertEqual(ToolTrustStore(defaults: defaults).grants, .none)
+        XCTAssertNil(ToolTrustStore(defaults: defaults).trustedPeer)
+    }
+
+    func testConfirmThenGrantPersistsForSelectedWatchOnly() {
+        let tools = makeTools()
+        tools.selectWatch(peerA)
+        connect(tools, peerA)
+        tools.confirmPendingPeer()
+
+        tools.setGrant(.contacts, true)
+
+        XCTAssertEqual(tools.trustedPeer, peerA)
+        XCTAssertEqual(tools.grants, ToolGrants(contacts: true))
+        XCTAssertEqual(ToolTrustStore(defaults: defaults).trustedPeer, peerA)
+    }
+
+    // MARK: explicit selection rejects other peers
+
+    func testExplicitSelectionRejectsHelloFromOtherPeer() {
+        trustBoth()
+        let tools = makeTools()
+        tools.selectWatch(peerA)
+
+        connect(tools, peerB, helloID: 3)
+
+        XCTAssertNil(tools.connectedPeer)
+        XCTAssertNil(tools.pendingPeer)
+        XCTAssertFalse(tools.sessionTrusted)
+        XCTAssertTrue(sent.isEmpty)
+    }
+
+    func testExplicitSelectionRejectsCommandsFromOtherPeer() {
+        trustBoth(grantsA: ToolGrants(ring: true))
+        let tools = makeTools()
+        tools.selectWatch(peerA)
+        connect(tools, peerA, helloID: 1)
+        sent.removeAll()
+
+        command(tools, .cancel, 2, from: peerB)
+        command(tools, .stop, 3, from: peerB)
+
+        XCTAssertTrue(results().isEmpty)
+        XCTAssertEqual(tools.connectedPeer, peerA)
+    }
+
+    func testSelectingNilRejectsEveryPeer() {
+        trustBoth()
+        let tools = makeTools()
+        tools.selectWatch(nil)
+
+        connect(tools, peerA)
+        connect(tools, peerB, helloID: 2)
+
+        XCTAssertNil(tools.connectedPeer)
+        XCTAssertNil(tools.pendingPeer)
+        XCTAssertNil(tools.trustedPeer)
+        XCTAssertEqual(tools.statusText, "No trusted watch")
+    }
+
+    // MARK: switching clears transient state
+
+    func testSwitchingWatchClearsContactTransferAndSelection() {
+        trustBoth(grantsA: ToolGrants(contacts: true))
+        let tools = makeTools()
+        tools.selectWatch(peerA)
+        connect(tools, peerA)
+        XCTAssertTrue(tools.addContact(name: "Synthetic Ann", number: "+15550100"))
+        let transfer = sent.last(where: { $0.op == ToolOp.contact.rawValue })!.id
+        let picker = tools.contactSession
+
+        tools.selectWatch(peerB)
+
+        XCTAssertTrue(tools.selectedContacts.isEmpty)
+        XCTAssertNil(tools.contactStatus)
+        XCTAssertNotEqual(picker, tools.contactSession)
+        XCTAssertTrue(discarded.contains(transfer))
+        XCTAssertNil(tools.connectedPeer)
+        XCTAssertFalse(tools.sessionTrusted)
+    }
+
+    func testSwitchingWatchDropsPendingConfirmation() {
+        let tools = makeTools()
+        tools.selectWatch(peerA)
+        connect(tools, peerA)
+        XCTAssertEqual(tools.pendingPeer, peerA)
+
+        tools.selectWatch(peerB)
+
+        XCTAssertNil(tools.pendingPeer)
+        XCTAssertNil(tools.pendingCode)
+        XCTAssertFalse(tools.pendingReplacesTrust)
+    }
+
+    func testOldWatchCannotSendResultsAfterSwitch() {
+        trustBoth(grantsA: ToolGrants(contacts: true))
+        let tools = makeTools()
+        tools.selectWatch(peerA)
+        connect(tools, peerA)
+        XCTAssertTrue(tools.addContact(name: "Synthetic Ann", number: "+15550100"))
+        let transfer = sent.last(where: { $0.op == ToolOp.contact.rawValue })!.id
+
+        tools.selectWatch(peerB)
+        tools.receive(ToolFrame(op: ToolOp.result.rawValue, id: transfer, payload: [0]), peer: peerA)
+
+        XCTAssertTrue(tools.selectedContacts.isEmpty)
+    }
+
+    func testSwitchingToTrustedWatchStartsWithItsOwnGrants() {
+        trustBoth(grantsA: ToolGrants(contacts: true), grantsB: ToolGrants(camera: true))
+        let tools = makeTools()
+
+        tools.selectWatch(peerA)
+        XCTAssertEqual(tools.grants, ToolGrants(contacts: true))
+        tools.selectWatch(peerB)
+        XCTAssertEqual(tools.grants, ToolGrants(camera: true))
+        XCTAssertEqual(tools.trustedPeer, peerB)
+    }
+
+    // MARK: restart
+
+    func testRestartDoesNotAdoptTrustUntilSelectWatch() {
+        trustBoth(grantsA: ToolGrants(contacts: true))
+
+        let tools = makeTools()
+        XCTAssertNil(tools.trustedPeer)
+
+        tools.selectWatch(peerA)
+        XCTAssertEqual(tools.trustedPeer, peerA)
+        XCTAssertEqual(tools.grants, ToolGrants(contacts: true))
     }
 }

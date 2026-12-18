@@ -38,13 +38,15 @@ final class HealthSyncManager: ObservableObject {
 
     weak var channel: HealthControlChannel?
 
-    /// Supplies the current remote-trigger list (owned by SettingsStore);
-    /// pushed to the watch after every HELLO and on edits.
-    var triggersProvider: (() -> [RemoteTrigger])?
+    /// Supplies the trigger list stored for one install (SettingsStore). Pushed
+    /// to the watch only for the install whose HELLO is bound to the session.
+    var triggersProvider: ((UInt32) -> [RemoteTrigger])?
 
-    /// Persists fetched watch-app lists (owned by SettingsStore) so the
-    /// trigger picker works offline with the last-known list.
-    var appListPersister: (([RemoteAppInfo]) -> Void)?
+    /// Makes an install the selected watch (SettingsStore) on every HELLO.
+    var installSelector: ((UInt32) -> Void)?
+
+    /// Persists a fetched watch-app list for one install (SettingsStore).
+    var appListPersister: ((UInt32, Date, [RemoteAppInfo]) -> Void)?
 
     @Published private(set) var isHealthKitAuthorized = false
     @Published private(set) var deniedMetrics: [HealthMetric] = []
@@ -53,11 +55,13 @@ final class HealthSyncManager: ObservableObject {
     @Published private(set) var perTypeCounts: [String: Int] = [:]
     @Published private(set) var pendingWorkout = false
     @Published private(set) var lastBatteryPercent: UInt8?
+    /// Watch-reported time of the battery reading shown in `lastBatteryPercent`.
+    /// Published after the percent so subscribers can read the matching percent.
+    @Published private(set) var lastBatteryDate: Date?
+    private var displayedInstall: UInt32?
     @Published private(set) var lastError: String?
     @Published private(set) var lastTriggerOutcome: TriggerOutcome?
-    @Published private(set) var watchApps: [RemoteAppInfo] = []
     @Published private(set) var isFetchingWatchApps = false
-    @Published private(set) var watchAppsFetchedAt: Date?
 
     struct TriggerOutcome: Equatable {
         let index: UInt8
@@ -65,11 +69,14 @@ final class HealthSyncManager: ObservableObject {
         let at: Date
     }
 
-    /// Main-queue mirror of the current session identity, used to gate ACK sends.
+    /// Main-queue mirror of the current session identity, used to gate ACK sends
+    /// and delayed main-queue callbacks. `liveNonce` is nil until a HELLO binds one.
     private var liveSession: UInt64 = 0
     private var liveNonce: UInt32?
+    /// Main-queue: BLE peer bound to the current session. A change resets all session state.
+    private var activePeer: UUID?
 
-    /// APP_LIST chunk reassembly (protocol §Watch app list).
+    /// APP_LIST chunk reassembly (protocol §Watch app list). Transient: cleared on every session change.
     private var appListAssembler = AppListAssembler()
     private var appListTimeout: DispatchWorkItem?
 
@@ -80,6 +87,9 @@ final class HealthSyncManager: ObservableObject {
     private var installNonce: UInt32?
     /// Bumped on every HELLO and resetLink(). Work from an older session is dropped.
     private var session: UInt64 = 0
+    /// Import mask negotiated by CAPS for the current session. nil = legacy peer
+    /// (no CAPS): every record type is accepted as before.
+    private var negotiatedCaps: UInt32?
     private var batchQueue: [QueuedBatch] = []
     private var isProcessing = false
     private var pending: PendingWorkout?
@@ -87,6 +97,7 @@ final class HealthSyncManager: ObservableObject {
     private struct QueuedBatch {
         let session: UInt64
         let nonce: UInt32
+        let caps: UInt32?
         let records: [HealthRecord]
     }
 
@@ -94,6 +105,7 @@ final class HealthSyncManager: ObservableObject {
     private struct BatchRun {
         let session: UInt64
         let nonce: UInt32
+        let caps: UInt32?
         let records: [HealthRecord]
         var index: Int
         var saved: [Int64]
@@ -146,42 +158,100 @@ final class HealthSyncManager: ObservableObject {
     /// the install nonce and all in-flight session state. Nothing is ACKed until
     /// the next HELLO. Outstanding watch records remain unacked.
     func resetLink() {
+        activePeer = nil
         beginSession(nonce: nil)
-        appListTimeout?.cancel()
-        appListAssembler = AppListAssembler()
-        isFetchingWatchApps = false
+    }
+
+    /// Unlike a transient disconnect, an explicit switch must hide the previous
+    /// installation's readings even while the new watch is offline.
+    func clearWatchDisplay() {
+        displayedInstall = nil
+        lastBatteryPercent = nil
+        lastBatteryDate = nil
+        lastSync = nil
+        recordsWritten = 0
+        perTypeCounts = [:]
+        pendingWorkout = false
+        lastError = nil
+        lastTriggerOutcome = nil
     }
 
     /// Invalidate queued notifications immediately on the BLE delegate queue.
     /// An in-flight save still owns the writer until its completion runs.
+    /// Main queue only. Clears transient app-list assembly and its timeout.
     private func beginSession(nonce: UInt32?) {
+        if let nonce, displayedInstall != nonce {
+            clearWatchDisplay()
+            displayedInstall = nonce
+        }
+        if liveNonce != nonce {
+            lastTriggerOutcome = nil
+        }
         liveSession += 1
         liveNonce = nonce
+        appListTimeout?.cancel()
+        appListTimeout = nil
+        appListAssembler = AppListAssembler()
+        isFetchingWatchApps = false
         let next = liveSession
         stateQueue.async {
             self.session = next
             self.installNonce = nonce
+            self.negotiatedCaps = nil
             self.batchQueue.removeAll()
             self.abandonPendingWorkout(reason: "session change")
         }
     }
 
+    /// Binds the session to a BLE peer. A different peer resets all session state
+    /// so no batch, ACK or capability from the previous peer carries over.
+    private func bindPeer(_ peer: UUID?) {
+        guard let peer = peer, peer != activePeer else { return }
+        if activePeer != nil {
+            logger.info("Health peer changed; resetting session")
+            beginSession(nonce: nil)
+        }
+        activePeer = peer
+    }
+
+    /// Runs `block` on main only if the session that scheduled it is still current.
+    private func onMain(session: UInt64, _ block: @escaping () -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.liveSession == session else { return }
+            block()
+        }
+    }
+
     // MARK: - Control characteristic (B5) writes from the watch
 
-    func handleControlWrite(_ data: Data) {
+    /// `peer` is the BLE central that wrote B5. Pass nil only when no peer identity exists.
+    func handleControlWrite(_ data: Data, from peer: UUID? = nil) {
+        // Unknown command bytes are ignored for forward compatibility.
+        guard let first = data.first, HealthControlCommand(rawValue: first) != nil else {
+            logger.info("Ignoring unknown health control command")
+            return
+        }
+        bindPeer(peer)
         do {
             switch try HealthControlCodec.decode(data) {
             case .hello(let nonce, _, _):
                 logger.info("Health HELLO received")
                 beginSession(nonce: nonce)
+                installSelector?(nonce)
                 sendControl(HealthControlCodec.encode(.timeSync(epochMs: currentEpochMs())))
                 pushTriggerList()
+            case .caps(let version, let recordCaps, _):
+                handleCaps(version: version, recordCaps: recordCaps)
+            case .capsReply:
+                logger.warning("Unexpected control message from watch (iOS-only command)")
             case .ping:
                 logger.debug("Health PING")
                 sendControl(HealthControlCodec.encode(.pong))
             case .triggerResult(let index, let result):
+                guard liveNonce != nil else { return }
                 logger.info("Trigger result: index \(index) result \(result)")
-                DispatchQueue.main.async {
+                let session = liveSession
+                onMain(session: session) {
                     self.lastTriggerOutcome = TriggerOutcome(index: index, result: result, at: Date())
                 }
             case .ack, .timeSync, .pong:
@@ -196,12 +266,40 @@ final class HealthSyncManager: ObservableObject {
         }
     }
 
+
+    /// CAPS is answered only after a HELLO in the current session, and only for
+    /// protocol version 2. The negotiated mask is bound to this session.
+    private func handleCaps(version: UInt16, recordCaps: UInt32) {
+        guard liveNonce != nil else {
+            logger.warning("CAPS before HELLO ignored")
+            return
+        }
+        guard version == HealthCapabilities.protocolVersion else {
+            logger.info("CAPS version \(version) not negotiated; legacy import rules apply")
+            return
+        }
+        let mask = HealthCapabilities.negotiate(recordCaps: recordCaps)
+        let reply = HealthControlCodec.encode(.capsReply(
+            version: HealthCapabilities.protocolVersion,
+            recordCaps: mask,
+            featureCaps: 0
+        ))
+        let session = liveSession
+        stateQueue.async {
+            guard self.session == session else { return }
+            self.negotiatedCaps = mask
+        }
+        sendControl(reply)
+    }
+
     // MARK: - Remote triggers
 
-    /// Sends the current trigger list to the watch (full replacement). An empty
-    /// list is sent too, so the watch clears its stored triggers.
+    /// Sends the trigger list stored for the bound install (full replacement).
+    /// An empty list is sent too, so the watch clears its stored triggers.
+    /// Nothing is sent without a bound HELLO, so no other install's list can leak.
     func pushTriggerList() {
-        let triggers = triggersProvider?() ?? []
+        guard let nonce = liveNonce else { return }
+        let triggers = triggersProvider?(nonce) ?? []
         let encoded = HealthControlCodec.encode(.triggerList(triggers: triggers))
         guard encoded.count <= 500 else {
             reportError("Trigger list too large (\(encoded.count) B > 500) — remove some triggers")
@@ -212,28 +310,30 @@ final class HealthSyncManager: ObservableObject {
 
     /// Fires a stored trigger on the watch; feedback arrives via lastTriggerOutcome.
     func fireTrigger(_ index: UInt8) {
+        guard let nonce = liveNonce, triggersProvider?(nonce).contains(where: { $0.index == index }) == true else { return }
         sendControl(HealthControlCodec.encode(.triggerFire(index: index)))
     }
 
     // MARK: - Watch app list (picker source)
 
-    /// Asks the watch for its launchable apps; the answer streams back as
-    /// APP_LIST chunks and lands in `watchApps`. Aborts after ~5 s.
+    /// Asks the bound watch for its launchable apps; the answer streams back as
+    /// APP_LIST chunks and is persisted under that install's nonce. Aborts after ~5 s.
     func requestAppList() {
-        guard channel != nil else {
+        guard channel != nil, liveNonce != nil else {
             reportError("Cannot request the app list — not connected")
             return
         }
-        isFetchingWatchApps = true
+        appListTimeout?.cancel()
         appListAssembler = AppListAssembler()
+        isFetchingWatchApps = true
         sendControl(HealthControlCodec.encode(.appListReq))
+        let session = liveSession
         let timeout = DispatchWorkItem { [weak self] in
-            guard let self = self, self.isFetchingWatchApps else { return }
+            guard let self = self, self.liveSession == session, self.isFetchingWatchApps else { return }
             self.isFetchingWatchApps = false
             self.appListAssembler = AppListAssembler()
             self.reportError("App list timed out — is the watch connected and the app open?")
         }
-        appListTimeout?.cancel()
         appListTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.appListTimeoutSeconds, execute: timeout)
     }
@@ -245,20 +345,22 @@ final class HealthSyncManager: ObservableObject {
         case .reset:
             appListTimeout?.cancel()
             appListTimeout = nil
-            DispatchQueue.main.async { self.isFetchingWatchApps = false }
+            isFetchingWatchApps = false
             reportError("App list chunks arrived out of order — tap refresh to retry")
         case .complete(let apps):
             appListTimeout?.cancel()
             appListTimeout = nil
             logger.info("App list complete: \(apps.count) apps")
-            DispatchQueue.main.async {
-                self.appListPersister?(apps)
-                self.watchApps = apps
-                self.watchAppsFetchedAt = Date()
+            // Assembly began under this session; the nonce is the one bound now.
+            guard let nonce = liveNonce else { return }
+            let session = liveSession
+            onMain(session: session) {
+                self.appListPersister?(nonce, Date(), apps)
                 self.isFetchingWatchApps = false
             }
         }
     }
+
 
     // MARK: - Data characteristic (B6) writes from the watch
 
@@ -276,7 +378,7 @@ final class HealthSyncManager: ObservableObject {
                 self.reportError("Health batch before HELLO — not acked; watch will resend")
                 return
             }
-            self.batchQueue.append(QueuedBatch(session: self.session, nonce: nonce, records: records))
+            self.batchQueue.append(QueuedBatch(session: self.session, nonce: nonce, caps: self.negotiatedCaps, records: records))
             self.startNextBatchIfIdle()
         }
     }
@@ -291,7 +393,7 @@ final class HealthSyncManager: ObservableObject {
             return
         }
         isProcessing = true
-        step(BatchRun(session: next.session, nonce: next.nonce, records: next.records, index: 0, saved: []))
+        step(BatchRun(session: next.session, nonce: next.nonce, caps: next.caps, records: next.records, index: 0, saved: []))
     }
 
     /// Processes the record at `run.index`. Caller is on stateQueue.
@@ -311,12 +413,18 @@ final class HealthSyncManager: ObservableObject {
             advance(run)
             return
         }
+        // Negotiated import mask is enforced before dedupe: records outside it are
+        // neither saved, ACKed, nor counted, including battery when not negotiated.
+        if let caps = run.caps, !HealthCapabilities.allowsImport(record.type, mask: caps) {
+            if pending != nil { abandonPendingWorkout(reason: "tag \(record.type) not negotiated") }
+            logger.info("Record type \(record.type.rawValue) not negotiated; left queued")
+            advance(run)
+            return
+        }
         if run.saved.contains(id) {
             advance(run)
             return
         }
-
-        // Contiguity: anything other than workout parts or battery breaks an open workout.
         if pending != nil {
             switch record.payload {
             case .workoutHeader, .workoutHrStream, .workoutGps, .battery:
@@ -327,8 +435,9 @@ final class HealthSyncManager: ObservableObject {
         }
 
         switch record.payload {
-        case .battery(let percent, _):
-            DispatchQueue.main.async { self.lastBatteryPercent = percent }
+        case .battery(let percent, let timestampMs):
+            // Display state only: the ACK below is unchanged by the display filter.
+            onMain(session: run.session) { self.acceptBatteryForDisplay(percent: percent, timestampMs: timestampMs) }
             advance(run, saving: [id])
 
         case .workoutHeader(let header):
@@ -425,10 +534,10 @@ final class HealthSyncManager: ObservableObject {
             self?.stateQueue.async {
                 guard let self = self else { return }
                 if ok {
-                    self.countWritten(key: "\(record.type)")
+                    self.countWritten(key: "\(record.type)", nonce: run.nonce)
                     self.advance(run, saving: [id])
                 } else {
-                    self.reportError("HealthKit write failed for record \(id) — retained, continuing")
+                    if self.session == run.session { self.reportError("HealthKit write failed for record \(id) — retained, continuing") }
                     self.advance(run)
                 }
             }
@@ -465,10 +574,10 @@ final class HealthSyncManager: ObservableObject {
             self?.stateQueue.async {
                 guard let self = self else { return }
                 if ok {
-                    self.countWritten(key: "workout")
+                    self.countWritten(key: "workout", nonce: run.nonce)
                     self.advance(run, saving: open.ids)
                 } else {
-                    self.reportError("Workout write failed — watch will resend the whole workout")
+                    if self.session == run.session { self.reportError("Workout write failed — watch will resend the whole workout") }
                     self.advance(run)
                 }
             }
@@ -490,12 +599,9 @@ final class HealthSyncManager: ObservableObject {
                 if ackable {
                     sendAcks(run.saved, nonce: run.nonce, session: run.session)
                 }
-            } else {
+            } else if run.session == session {
                 reportError("Could not persist saved IDs — not acked; watch will resend")
             }
-        }
-        if ackable && !run.saved.isEmpty {
-            DispatchQueue.main.async { self.lastSync = Date() }
         }
         isProcessing = false
         if !batchQueue.isEmpty { stateQueue.async { self.startNextBatchIfIdle() } }
@@ -510,11 +616,27 @@ final class HealthSyncManager: ObservableObject {
     private func setPending(_ open: PendingWorkout?) {
         pending = open
         let isOpen = open != nil
-        DispatchQueue.main.async { self.pendingWorkout = isOpen }
+        onMain(session: session) { self.pendingWorkout = isOpen }
     }
 
-    private func countWritten(key: String) {
+    /// Main queue only. Shows a battery reading only if it is valid, not in the
+    /// future and strictly newer than the one already shown (out-of-order or
+    /// replayed records are still ACKed by the caller but never displayed).
+    private func acceptBatteryForDisplay(percent: UInt8, timestampMs: Int64) {
+        guard percent <= 100, timestampMs > 0 else { return }
+        let date = Date(timeIntervalSince1970: TimeInterval(timestampMs) / 1000)
+        guard date <= Date() else { return }
+        if let current = lastBatteryDate, date <= current { return }
+        // Percent first, then date: subscribers reading percent on the date emission see the matching pair.
+        lastBatteryPercent = percent
+        lastBatteryDate = date
+    }
+
+    /// Only a successful writer completion advances the Health save time.
+    private func countWritten(key: String, nonce: UInt32) {
         DispatchQueue.main.async {
+            guard self.displayedInstall == nonce else { return }
+            self.lastSync = Date()
             self.recordsWritten += 1
             self.perTypeCounts[key, default: 0] += 1
         }
@@ -564,6 +686,7 @@ final class HealthSyncManager: ObservableObject {
 
     private func reportError(_ message: String) {
         logger.error("\(message, privacy: .private)")
-        DispatchQueue.main.async { self.lastError = message }
+        if Thread.isMainThread { lastError = message }
+        else { onMain(session: session) { self.lastError = message } }
     }
 }

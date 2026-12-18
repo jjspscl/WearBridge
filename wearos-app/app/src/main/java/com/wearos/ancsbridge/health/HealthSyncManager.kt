@@ -13,6 +13,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
 import java.util.UUID
 
@@ -59,6 +60,7 @@ class HealthSyncManager(
                                 val message = try { HealthTlv.decodeControl(data) }
                                 catch (_: HealthTlv.CodecException) { return@collect }
                                 if (message is HealthTlv.ControlMessage.Ack) transfer.ack(message.recordIds)
+                                if (message is HealthTlv.ControlMessage.CapsReply) transfer.capsReply(message)
                             }
                         }
                         transfer.run()
@@ -73,6 +75,16 @@ class HealthSyncManager(
 
     fun onRecordsAvailable() {
         scope.launch { active?.signal() }
+    }
+
+    /**
+     * Manual Sync Now. Only a live, negotiated B5 session can accept it; returns false
+     * when no transfer is active so the UI can report offline honestly.
+     */
+    fun requestSync(): Boolean {
+        val transfer = active ?: return false
+        transfer.requestSync()
+        return true
     }
 }
 
@@ -99,6 +111,58 @@ internal class HealthTransfer(
     private var signals = 0
     private var firstSignal = 0L
     private var retryDue = false
+    private var syncRequested = false
+    private var recordCaps = HealthTlv.LEGACY_RECORD_CAPS
+    private var legacyUntilReconnect = false
+    private var pendingCaps: CompletableDeferred<HealthTlv.ControlMessage.CapsReply>? = null
+
+    /** Main-confined. Completes the pending CAPS wait; late, unsupported-version or unsolicited replies are ignored. */
+    fun capsReply(reply: HealthTlv.ControlMessage.CapsReply) {
+        if (reply.version != HealthTlv.CAPS_VERSION) return
+        pendingCaps?.complete(reply)
+    }
+
+    /** HELLO, then CAPS. Returns false only when HELLO itself fails; a CAPS failure falls back to legacy caps. */
+    private suspend fun hello(cursor: Long): Boolean {
+        if (!write(AncsConstants.HEALTH_CONTROL_CHARACTERISTIC_UUID, HealthTlv.hello(nonce, cursor))) return false
+        // CAPS_REPLY has no attempt ID. After a missed reply, opening another
+        // wait on this subscription could accept a late reply from the first one.
+        if (legacyUntilReconnect) return true
+        val reply = CompletableDeferred<HealthTlv.ControlMessage.CapsReply>()
+        pendingCaps = reply
+        try {
+            val sent = write(AncsConstants.HEALTH_CONTROL_CHARACTERISTIC_UUID, HealthTlv.caps())
+            val got = if (sent) withTimeoutOrNull(CAPS_TIMEOUT_MS) { reply.await() } else null
+            legacyUntilReconnect = got == null
+            recordCaps = if (got != null) got.recordCaps and HealthTlv.CAPS_RECORD_CAPS else HealthTlv.LEGACY_RECORD_CAPS
+            return true
+        } finally {
+            pendingCaps = null
+        }
+    }
+
+    /** Intersection with the peer's record caps. Workout tags 5..7 are all-or-none. */
+    private fun supports(type: Int): Boolean {
+        if (type in 5..7) return (recordCaps and WORKOUT_MASK) == WORKOUT_MASK
+        val bit = type - 1
+        return bit in 0..31 && ((recordCaps ushr bit) and 1L) == 1L
+    }
+
+    companion object {
+        private const val CAPS_TIMEOUT_MS = 5_000L
+        private const val WORKOUT_MASK = 0x70L // tags 5..7 → bits 4..6
+    }
+
+    /**
+     * Main-confined. Manual sweep request: the next sweep resets sent marks, so rows
+     * already written but not ACKed are retried. Requests made during a running sweep
+     * coalesce into one follow-up sweep; the reset never interrupts the current one.
+     * Negotiation is untouched: HELLO/CAPS still run only when a handshake is due.
+     */
+    fun requestSync() {
+        syncRequested = true
+        wake.trySend(Unit)
+    }
 
     fun signal() {
         val now = SystemClock.elapsedRealtime()
@@ -126,21 +190,26 @@ internal class HealthTransfer(
         while (true) {
             flush?.cancel()
             signals = 0
-            if (retryDue || handshake) {
+            if (retryDue || handshake || syncRequested) {
                 retryDue = false
+                syncRequested = false
                 deferred = false
                 reset()
             }
             if (handshake) {
                 val cursor = oldest(1).firstOrNull()?.recordId ?: 0L
-                handshake = !write(AncsConstants.HEALTH_CONTROL_CHARACTERISTIC_UUID, HealthTlv.hello(nonce, cursor))
+                handshake = !hello(cursor)
             }
             while (!handshake) {
                 val rows = oldest(HealthTlv.MAX_RECORDS_PER_BATCH)
                 if (rows.isEmpty()) break
+                // Skip held rows for this sweep in one Room update. Only a new handshake
+                // can enable them, so they must not start a retry timer on their own.
+                val (eligible, held) = rows.partition { supports(it.type) }
+                val skipped = held.mapTo(mutableListOf()) { it.recordId }
                 val group = mutableListOf<HealthTlv.WireRecord>()
                 var bytes = 1
-                for (row in rows) {
+                for (row in eligible) {
                     val record = try { HealthRecordMapper.toWire(row) }
                     catch (_: IllegalArgumentException) { null }
                     catch (_: org.json.JSONException) { null }
@@ -148,7 +217,7 @@ internal class HealthTransfer(
                         if (record != null) onOversize()
                         // Skip only for this pass. Never send a truncated record or discard the row.
                         Log.w("HealthTransfer", "Deferring malformed or oversized record")
-                        mark(listOf(row.recordId))
+                        skipped += row.recordId
                         deferred = true
                         continue
                     }
@@ -156,9 +225,12 @@ internal class HealthTransfer(
                     if (bytes > batchBytes) break
                     group += record
                 }
-                if (group.isEmpty()) continue
+                // One Room update per selected batch: held, deferred and offered rows leave the unsent set together.
                 val ids = group.map { it.recordId }
-                mark(ids)
+                val marks = skipped + ids
+                if (marks.isEmpty()) continue
+                mark(marks)
+                if (group.isEmpty()) continue
                 offered.addAll(ids) // an ACK may arrive before the write callback
                 if (!write(AncsConstants.HEALTH_DATA_CHARACTERISTIC_UUID, HealthTlv.encodeBatch(group))) {
                     handshake = true // restart with HELLO and the full outstanding stream

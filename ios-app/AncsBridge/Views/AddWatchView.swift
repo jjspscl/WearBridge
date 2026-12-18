@@ -3,6 +3,7 @@ import SwiftUI
 struct AddWatchView: View {
     @ObservedObject var viewModel: BLEViewModel
     @Environment(\.dismiss) private var dismiss
+    @State private var startedAdvertising = false
 
     var body: some View {
         NavigationStack {
@@ -46,22 +47,18 @@ struct AddWatchView: View {
                     VStack(spacing: 0) {
                         stepCard(
                             number: 1,
-                            icon: "arrow.down.app",
-                            title: "Install WearBridge on your watch",
-                            description: "Download the APK from GitHub Releases and install via ADB, or search for WearBridge on Google Play."
-                        ) {
-                            if let url = URL(string: "https://github.com/k97/AppleToWearOS/releases") {
-                                UIApplication.shared.open(url)
-                            }
-                        }
+                            icon: "antenna.radiowaves.left.and.right",
+                            title: "Check Bluetooth on both devices",
+                            description: "Open WearBridge on the watch and grant Nearby Devices access. If already paired, tap Reconnect and keep this screen open."
+                        )
 
                         Divider().padding(.leading, 56)
 
                         stepCard(
                             number: 2,
                             icon: "magnifyingglass",
-                            title: "Open WearBridge on the watch",
-                            description: "Launch the app and tap Scan. Your iPhone will appear in the device list."
+                            title: "Pair a new watch",
+                            description: "For a new connection, choose Pair New Device on your watch, scan and select this iPhone."
                         )
 
                         Divider().padding(.leading, 56)
@@ -70,7 +67,12 @@ struct AddWatchView: View {
                             number: 3,
                             icon: "checkmark.shield",
                             title: "Accept the pairing dialog",
-                            description: "A Bluetooth pairing request will appear on your iPhone. Tap Pair to connect."
+                            description: "Confirm the pairing request. In Settings → Bluetooth, open the watch details and enable Share System Notifications."
+                        )
+                        Divider().padding(.leading, 56)
+                        stepCard(
+                            number: 4, icon: "checkmark.circle", title: "Check your connection",
+                            description: "Check Home for a bridge handshake. For optional tools, compare the codes on both devices before granting access."
                         )
                     }
                     .background(Color(.secondarySystemGroupedBackground))
@@ -85,7 +87,7 @@ struct AddWatchView: View {
                     } label: {
                         HStack {
                             Spacer()
-                            Label("Go to Bluetooth Settings", systemImage: "gear")
+                            Label("Open WearBridge Settings", systemImage: "gear")
                                 .font(.body)
                                 .fontWeight(.medium)
                             Spacer()
@@ -116,12 +118,14 @@ struct AddWatchView: View {
             }
             .onAppear {
                 if !viewModel.peripheralManager.isAdvertising {
-                    viewModel.toggleAdvertising()
+                    startedAdvertising = true
+                    viewModel.peripheralManager.startAdvertising()
                 }
             }
             .onDisappear {
-                if viewModel.peripheralManager.isAdvertising {
-                    viewModel.toggleAdvertising()
+                if startedAdvertising {
+                    viewModel.peripheralManager.stopAdvertising()
+                    startedAdvertising = false
                 }
             }
         }

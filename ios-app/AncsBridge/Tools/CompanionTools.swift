@@ -43,6 +43,9 @@ final class CompanionTools: ObservableObject {
     private let store: ToolTrustStore
     private var session = ToolSession()
     private var helloID: UInt32?
+    private var cameraSession = UUID()
+    private var photoRequest: UInt32?
+    private var lastCameraState: ToolFrame?
     private var phoneID: UInt32
     private var findID: UInt32?
     private var findTimer: Timer?
@@ -64,6 +67,15 @@ final class CompanionTools: ObservableObject {
         camera.$isBusy
             .sink { [weak self] busy in self?.captureActive = busy }
             .store(in: &cancellables)
+        // Read the complete snapshot after @Published has applied its changes.
+        camera.objectWillChange.receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.publishCameraState() }
+            .store(in: &cancellables)
+        camera.$countdownSeconds.removeDuplicates().sink { [weak self] seconds in
+            guard let self, self.sessionTrusted, self.grants.camera, let id = self.photoRequest,
+                  (0...10).contains(seconds) else { return }
+            self.send?(ToolFrame(op: ToolOp.countdown.rawValue, id: id, payload: [UInt8(seconds)]))
+        }.store(in: &cancellables)
         ring.$isRinging
             .sink { [weak self] active in self?.ringing = active }
             .store(in: &cancellables)
@@ -104,17 +116,17 @@ final class CompanionTools: ObservableObject {
 
     /// Handles HELLO, watch commands and watch RESULT frames from `peer`.
     func receive(_ frame: ToolFrame, peer: UUID) {
-        guard connectedPeer == nil || connectedPeer == peer,
+        guard isSelectedOrUnselected(peer), connectedPeer == nil || connectedPeer == peer,
               let op = ToolOp(rawValue: frame.op), session.accept(frame) else { return }
         switch op {
         case .hello:
             handleHello(id: frame.id, peer: peer)
-        case .capture, .flip, .cancel, .ring, .stop:
+        case .capture, .flip, .cancel, .ring, .stop, .zoom, .flash, .videoStart, .videoStop:
             guard connectedPeer == peer, helloID != nil else { return }
             handleCommand(frame, op: op)
         case .result:
             handleWatchResult(frame, peer: peer)
-        case .state, .contact, .clear:
+        case .state, .contact, .clear, .cameraState, .countdown:
             return // phone-to-watch only
         }
     }
@@ -130,6 +142,39 @@ final class CompanionTools: ObservableObject {
         pendingReplacesTrust = false
     }
 
+    // MARK: - Selection
+
+    /// Selects the watch whose trust and grants apply. Nil selects none, so no watch is accepted.
+    /// Clears all transient session, contact, ring, camera and capture state first.
+    func selectWatch(_ peer: UUID?) {
+        disconnect()
+        store.selectWatch(peer)
+        refreshTrust()
+    }
+
+    /// Purges trust and grants for `peer` only. When it is the selected watch, revokes it
+    /// (sends CLEAR if live), clears transient state and leaves no watch selected.
+    func forgetWatch(_ peer: UUID) {
+        if store.selectedPeer == peer {
+            revokeTrust()
+            store.forgetWatch(peer)
+            selectWatch(nil)
+        } else {
+            if connectedPeer == peer { disconnect() }
+            store.forgetWatch(peer)
+        }
+    }
+
+    /// Explicit selection admits only the selected peer (none when nil). Without explicit selection, any peer.
+    private func isSelectedOrUnselected(_ peer: UUID) -> Bool {
+        !store.selectionIsExplicit || store.selectedPeer == peer
+    }
+
+    private func refreshTrust() {
+        trustedPeer = store.trustedPeer
+        grants = store.grants
+    }
+
     private func handleHello(id: UInt32, peer: UUID) {
         if let current = connectedPeer, current != peer { return } // one watch at a time
         resetSession()
@@ -142,6 +187,7 @@ final class CompanionTools: ObservableObject {
             sessionTrusted = false
             pendingPeer = peer
             pendingCode = ToolConfirmationCode.make(id)
+            // Standalone controllers can receive a different peer before explicit selection.
             pendingReplacesTrust = trustedPeer != nil
         }
         sendState()
@@ -167,10 +213,11 @@ final class CompanionTools: ObservableObject {
                 reply(frame.id, .unavailable)
                 return
             }
-            let session = helloID
-            let peerForCapture = connectedPeer
+            let session = cameraSession
+            photoRequest = frame.id
             camera.capture(delay: request.delay, count: request.count) { [weak self] code in
-                guard let self, self.helloID == session, self.connectedPeer == peerForCapture else { return }
+                guard let self, self.cameraSession == session, self.photoRequest == frame.id else { return }
+                self.photoRequest = nil
                 self.reply(frame.id, code)
             }
 
@@ -183,11 +230,34 @@ final class CompanionTools: ObservableObject {
             reply(frame.id, switched ? .completed : .unavailable)
 
         case .cancel:
-            if camera.isBusy {
+            if camera.isBusy && photoRequest != nil {
                 camera.cancel()
                 reply(frame.id, .completed)
             } else {
                 reply(frame.id, .unavailable)
+            }
+
+        case .zoom, .flash, .videoStart, .videoStop:
+            guard ToolFrame.decode(frame.data) != nil else { reply(frame.id, .failed); return }
+            guard grants.camera else { reply(frame.id, .denied); return }
+            guard camera.isReady else { reply(frame.id, .unavailable); return }
+            let session = cameraSession
+            let done: (ToolResultCode) -> Void = { [weak self] code in
+                guard let self, self.cameraSession == session, self.sessionTrusted, self.grants.camera else { return }
+                self.publishCameraState()
+                self.reply(frame.id, code)
+            }
+            switch op {
+            case .zoom:
+                camera.setZoom(Int(frame.payload[0]), completion: done)
+            case .flash:
+                done(camera.setFlash(frame.payload[0] == 1))
+            case .videoStart:
+                guard camera.videoArmed, camera.videoSupported else { done(.unavailable); return }
+                camera.startVideo(completion: done)
+            case .videoStop:
+                camera.stopVideo(completion: done)
+            default: break
             }
 
         case .ring:
@@ -196,8 +266,9 @@ final class CompanionTools: ObservableObject {
                 return
             }
             let session = helloID
+            let peerForRing = connectedPeer
             ring.start { [weak self] result in
-                guard let self, self.helloID == session, self.sessionTrusted else { return }
+                guard let self, self.helloID == session, self.connectedPeer == peerForRing, self.sessionTrusted else { return }
                 self.reply(frame.id, result)
             }
 
@@ -233,12 +304,9 @@ final class CompanionTools: ObservableObject {
     /// Confirms the pending code. Persists the peer only after this call.
     func confirmPendingPeer() {
         guard let peer = pendingPeer else { return }
-        if trustedPeer != peer {
-            grants = .none
-        }
-        trustedPeer = peer
+        // Creates only this peer's record (grants none unless already stored for it). Never copies grants.
         store.trustedPeer = peer
-        store.grants = grants
+        refreshTrust()
         pendingPeer = nil
         pendingCode = nil
         pendingReplacesTrust = false
@@ -259,7 +327,7 @@ final class CompanionTools: ObservableObject {
         switch kind {
         case .camera:
             grants.camera = enabled
-            if !enabled { camera.close() }
+            if !enabled { invalidateCamera() }
         case .ring:
             grants.ring = enabled
             if !enabled { stopRinging() }
@@ -277,7 +345,7 @@ final class CompanionTools: ObservableObject {
         if sessionTrusted {
             send?(ToolFrame(op: ToolOp.clear.rawValue, id: nextPhoneID(), payload: []))
         }
-        camera.close()
+        invalidateCamera()
         ring.stop()
         stopFindWatch(sendStop: false)
         clearTransfer()
@@ -384,7 +452,7 @@ final class CompanionTools: ObservableObject {
     private func resetSession() {
         contactSession = UUID()
         clearTransfer()
-        camera.close()
+        invalidateCamera()
         ring.stop()
         stopFindWatch(sendStop: false)
         selectedContacts = []
@@ -404,6 +472,30 @@ final class CompanionTools: ObservableObject {
     private func sendState() {
         guard connectedPeer != nil, let id = helloID else { return }
         send?(ToolFrame(op: ToolOp.state.rawValue, id: id, payload: [stateMask().rawValue]))
+        lastCameraState = nil
+        if cameraReady { DispatchQueue.main.async { [weak self] in self?.publishCameraState() } }
+    }
+
+    private func invalidateCamera() {
+        cameraSession = UUID()
+        photoRequest = nil
+        lastCameraState = nil
+        camera.close()
+    }
+
+    private func publishCameraState() {
+        guard sessionTrusted, grants.camera, camera.isReady, cameraReady, let id = helloID else { return }
+        var flags: CameraStateMask = []
+        if camera.videoSupported && camera.videoArmed { flags.insert(.videoArmed) }
+        if camera.isRecording { flags.insert(.recording) }
+        if camera.flashSupported { flags.insert(.flashSupported) }
+        if camera.flashOn { flags.insert(.flashOn) }
+        if camera.isBusy { flags.insert(.busy) }
+        let frame = ToolFrame(op: ToolOp.cameraState.rawValue, id: id,
+                              payload: [flags.rawValue, UInt8(camera.maxZoom), UInt8(camera.zoom)])
+        guard frame != lastCameraState else { return }
+        lastCameraState = frame
+        send?(frame)
     }
 
     private func reply(_ id: UInt32, _ code: ToolResultCode) {

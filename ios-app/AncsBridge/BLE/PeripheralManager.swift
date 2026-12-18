@@ -3,6 +3,52 @@ import Combine
 import UIKit
 import os.log
 
+/// A bounded local history. Only allowlisted event kinds can reach the export.
+final class ConnectionHistory: ObservableObject {
+    enum Event: String, Codable, CaseIterable {
+        case subscribed = "Watch subscribed"
+        case disconnected = "Watch disconnected"
+        case ready = "Bridge handshake received"
+        case repair = "Repair requested"
+        case bluetoothOff = "Bluetooth off"
+        case bluetoothOn = "Bluetooth on"
+        case denied = "Bluetooth access denied"
+    }
+
+    struct Entry: Codable {
+        let event: Event
+        let date: Date
+    }
+
+    @Published private(set) var entries: [Entry]
+    private let defaults: UserDefaults
+    private let key = "connectionHistory.v1"
+    private static let limit = 30
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let saved = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([Entry].self, from: $0) }
+        entries = Array((saved ?? []).prefix(Self.limit))
+    }
+
+    func record(_ event: Event, at date: Date = Date()) {
+        entries = [Entry(event: event, date: date)] + entries.prefix(Self.limit - 1)
+        if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: key) }
+    }
+
+    func clear() {
+        entries = []
+        defaults.removeObject(forKey: key)
+    }
+
+    var report: String {
+        let counts = Event.allCases.map { event in
+            "\(event.rawValue): \(entries.filter { $0.event == event }.count)"
+        }
+        return (["WearBridge connection diagnostics", "Most recent events: \(entries.count)"] + counts).joined(separator: "\n")
+    }
+}
+
 /// Manages BLE for the WearBridge companion app.
 ///
 /// Acts as both:
@@ -23,10 +69,29 @@ class PeripheralManager: NSObject, ObservableObject {
     @Published var discoveredWatches: [DiscoveredWatch] = []
     /// True while a watch holds a subscription to the health-control
     /// characteristic — the practical "bridge connected" signal for UI.
-    @Published private(set) var isWatchSubscribed = false
+    let history = ConnectionHistory()
+    @Published private(set) var isWatchSubscribed = false {
+        didSet {
+            guard oldValue != isWatchSubscribed else { return }
+            history.record(isWatchSubscribed ? .subscribed : .disconnected)
+            if !isWatchSubscribed { lastBridgeSignal = nil }
+        }
+    }
+    @Published private(set) var lastBridgeSignal: Date?
     let watchHeartbeat = PassthroughSubject<Void, Never>()
 
     let settingsStore = SettingsStore()
+    let directory = WatchDirectory()
+    @Published private(set) var subscribers: Set<UUID> = []
+    @Published private(set) var matchCodes: [UUID: String] = [:]
+    @Published private(set) var watchNotice: String?
+    // Retain each actual subscription independently. Discovery CBPeripheral IDs
+    // and display names are not evidence of an incoming CBCentral's identity.
+    private var healthSubscriptions: [UUID: CBCentral] = [:]
+    private var pendingPongs: Set<UUID> = []
+    private var toolSubscriptions: [UUID: CBCentral] = [:]
+    private var selectionGeneration = UUID()
+    let selectionChanged = PassthroughSubject<Void, Never>()
 
     private var companionService: CBMutableService?
     private var statusCharacteristic: CBMutableCharacteristic?
@@ -34,7 +99,8 @@ class PeripheralManager: NSObject, ObservableObject {
     private var healthControlCharacteristic: CBMutableCharacteristic?
     private var healthDataCharacteristic: CBMutableCharacteristic?
     private var serviceAdded = false
-    private var scanTimer: Timer?
+    @Published private(set) var discoveryReady = false
+    private lazy var watchList = WatchDiscovery(saved: loadPersistedWatches())
     // CoreBluetooth delegates and the control channel run on the main queue.
     private var healthPeer: CBCentral?
     private var receivedHello = false
@@ -61,15 +127,11 @@ class PeripheralManager: NSObject, ObservableObject {
         CBUUID(string: "1805"),  // Current Time Service
     ]
 
-    /// Known Wear OS watch name patterns
-    private static let watchNamePatterns = [
-        "pixel watch", "galaxy watch", "ticwatch", "fossil",
-        "oppo watch", "oneplus watch", "mobvoi", "wear os",
-        "ancs"  // Our own app's advertised name during pairing
-    ]
-
     override init() {
         super.init()
+        if let trusted = tools.trustedPeer { directory.observe(trusted) }
+        settingsStore.quarantineUnownedCaches(directory: directory)
+        restoreSelection()
         peripheralManager = CBPeripheralManager(
             delegate: self,
             queue: nil,
@@ -95,22 +157,92 @@ class PeripheralManager: NSObject, ObservableObject {
         tools.discardContact = { [weak self] id in
             self?.pendingTools.removeAll { $0.op == 9 && $0.id == id }
         }
-        // Remote triggers live in SettingsStore; pushed after HELLO and on edits
-        healthSyncManager.triggersProvider = { [weak self] in
-            self?.settingsStore.remoteTriggers ?? []
+        // Remote triggers live in SettingsStore, keyed by install nonce; pushed only for the bound HELLO
+        healthSyncManager.triggersProvider = { [weak self] nonce in
+            self?.settingsStore.triggers(for: nonce) ?? []
         }
-        // Fetched watch-app lists persist via SettingsStore (picker cache)
-        healthSyncManager.appListPersister = { [weak self] apps in
-            self?.settingsStore.watchApps = apps
-            self?.settingsStore.watchAppsFetchedAt = Date()
+        healthSyncManager.installSelector = { [weak self] nonce in
+            self?.settingsStore.selectInstall(nonce)
+        }
+        // Fetched watch-app lists persist per install nonce (picker cache)
+        healthSyncManager.appListPersister = { [weak self] nonce, date, apps in
+            self?.settingsStore.setWatchApps(apps, fetchedAt: date, for: nonce)
         }
         // Start/stop based on setting
         updateCallStateObserving()
     }
 
+    private func restoreSelection() {
+        tools.selectWatch(directory.active)
+        if let nonce = directory.selected?.nonce { settingsStore.selectInstall(nonce) }
+        else { settingsStore.deselectInstall() }
+    }
+
+    private func updateSubscribers() {
+        subscribers = Set(healthSubscriptions.keys).union(toolSubscriptions.keys)
+        matchCodes = matchCodes.filter { toolSubscriptions[$0.key] != nil }
+    }
+
+    private func attachSelectedWatch() {
+        guard let active = directory.active else { return }
+        if healthPeer == nil, let peer = healthSubscriptions[active] {
+            healthPeer = peer
+            isWatchSubscribed = true
+        }
+        if toolsPeer == nil { toolsPeer = toolSubscriptions[active] }
+    }
+
+    private func endSelection() {
+        selectionGeneration = UUID()
+        // Ask a still-connected watch to discard its transient tools session.
+        // Its new HELLO can only advertise a match code while on standby.
+        if let peer = toolsPeer, let channel = toolsCharacteristic {
+            let reset = ToolFrame(op: 126, id: 1, payload: []).data
+            _ = peripheralManager.updateValue(reset, for: channel, onSubscribedCentrals: [peer])
+        }
+        clearHealthPeer()
+        clearTools()
+        healthSyncManager.clearWatchDisplay()
+        settingsStore.deselectInstall()
+        watchNotice = nil
+        selectionChanged.send(())
+    }
+
+    func selectWatch(_ id: UUID) {
+        guard !directory.allows(id), subscribers.contains(id) || directory.watches.contains(where: { $0.id == id }) else { return }
+        endSelection()
+        directory.select(id)
+        restoreSelection()
+        updateCallStateObserving()
+        attachSelectedWatch()
+        if toolsPeer != nil { requestToolsHello() }
+        watchNotice = "On the selected watch, disconnect and reconnect WearBridge to start a fresh session."
+    }
+
+    func removeWatch(_ id: UUID) {
+        guard directory.watches.contains(where: { $0.id == id }) else { return }
+        let installs = directory.installs(for: id)
+        let current = directory.allows(id)
+        // Best effort only: an offline watch cannot receive a remote clear.
+        if current, receivedHello {
+            pendingHealthControl.removeAll()
+            sendHealthControl(HealthControlCodec.encode(.triggerList(triggers: [])))
+        }
+        if current { pendingTools.removeAll() }
+        tools.forgetWatch(id)
+        if current { endSelection() }
+        settingsStore.forgetInstalls(installs)
+        directory.remove(id)
+        if current {
+            restoreSelection()
+            updateCallStateObserving()
+        }
+        matchCodes[id] = nil
+    }
+
     /// Start or stop call state observing based on the current setting.
     func updateCallStateObserving() {
-        if settingsStore.liveCallStatus {
+        if directory.selected?.liveCalls == true {
             callStateObserver.startObserving()
         } else {
             callStateObserver.stopObserving()
@@ -119,9 +251,10 @@ class PeripheralManager: NSObject, ObservableObject {
 
     /// Push call state to all subscribed watches via BLE notification.
     private func notifyCallState(_ state: UInt8) {
-        guard let char = callStateCharacteristic else { return }
+        guard directory.selected?.liveCalls == true, let char = callStateCharacteristic else { return }
         let data = Data([state])
-        let sent = peripheralManager.updateValue(data, for: char, onSubscribedCentrals: nil)
+        guard let peer = char.subscribedCentrals?.first(where: { directory.allows($0.identifier) }) else { return }
+        let sent = peripheralManager.updateValue(data, for: char, onSubscribedCentrals: [peer])
         let stateStr: String
         switch state {
         case BLEConstants.callStateRinging: stateStr = "ringing"
@@ -139,59 +272,18 @@ class PeripheralManager: NSObject, ObservableObject {
     func refreshConnectedWatches() {
         guard centralManager.state == .poweredOn else { return }
 
-        var found: [UUID: CBPeripheral] = [:]
-
-        // Retrieve peripherals connected to the system with known services
-        for serviceUUID in Self.probeServiceUUIDs {
-            let peripherals = centralManager.retrieveConnectedPeripherals(withServices: [serviceUUID])
-            for peripheral in peripherals {
-                found[peripheral.identifier] = peripheral
-            }
+        // CoreBluetooth returns peripherals matching ANY listed service. This
+        // display-only lookup is independent of GATT subscriptions and pairing.
+        let devices = centralManager.retrieveConnectedPeripherals(withServices: Self.probeServiceUUIDs)
+        var connected: [UUID: String] = [:]
+        for device in devices {
+            // Previously discovered devices can temporarily lose their name.
+            connected[device.identifier] = device.name ?? ""
         }
-
-        // Filter to likely watches by name
-        var connectedWatchIds = Set<String>()
-        var result: [DiscoveredWatch] = []
-
-        for peripheral in found.values {
-            guard let name = peripheral.name, !name.isEmpty else { continue }
-            let lower = name.lowercased()
-            let isWatch = Self.watchNamePatterns.contains { lower.contains($0) }
-            let savedWatches = loadPersistedWatches()
-            let wasPreviouslySeen = savedWatches.contains { $0.id == peripheral.identifier.uuidString }
-
-            guard isWatch || wasPreviouslySeen else { continue }
-
-            // Persist this watch
-            savePersistedWatch(PersistedWatch(id: peripheral.identifier.uuidString, name: name))
-            connectedWatchIds.insert(peripheral.identifier.uuidString)
-
-            result.append(DiscoveredWatch(
-                id: peripheral.identifier,
-                name: name,
-                isConnected: true,
-                peripheral: peripheral
-            ))
+        if watchList.merge(connected), let data = try? JSONEncoder().encode(watchList.saved) {
+            UserDefaults.standard.set(data, forKey: Self.persistedWatchesKey)
         }
-
-        // Add offline (persisted but not currently connected) watches
-        for saved in loadPersistedWatches() {
-            if !connectedWatchIds.contains(saved.id), let uuid = UUID(uuidString: saved.id) {
-                result.append(DiscoveredWatch(
-                    id: uuid,
-                    name: saved.name,
-                    isConnected: false,
-                    peripheral: nil
-                ))
-            }
-        }
-
-        DispatchQueue.main.async {
-            // Connected watches first, then offline
-            self.discoveredWatches = result.sorted { $0.isConnected && !$1.isConnected }
-            let connected = result.filter { $0.isConnected }.count
-            self.logger.info("Watches: \(connected) connected, \(result.count - connected) offline")
-        }
+        if discoveredWatches != watchList.rows { discoveredWatches = watchList.rows }
     }
 
     // MARK: - Watch Persistence
@@ -204,32 +296,6 @@ class PeripheralManager: NSObject, ObservableObject {
             return []
         }
         return watches
-    }
-
-    private func savePersistedWatch(_ watch: PersistedWatch) {
-        var watches = loadPersistedWatches()
-        if let index = watches.firstIndex(where: { $0.id == watch.id }) {
-            watches[index] = watch
-        } else {
-            watches.append(watch)
-        }
-        if let data = try? JSONEncoder().encode(watches) {
-            UserDefaults.standard.set(data, forKey: Self.persistedWatchesKey)
-        }
-    }
-
-    /// Start periodic scanning for connected watches
-    func startWatchRefresh() {
-        refreshConnectedWatches()
-        scanTimer?.invalidate()
-        scanTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
-            self?.refreshConnectedWatches()
-        }
-    }
-
-    func stopWatchRefresh() {
-        scanTimer?.invalidate()
-        scanTimer = nil
     }
 
     // MARK: - Advertising
@@ -326,8 +392,23 @@ class PeripheralManager: NSObject, ObservableObject {
 extension PeripheralManager: CBPeripheralManagerDelegate {
 
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
+        if bluetoothState != .unknown, bluetoothState != peripheral.state {
+            switch peripheral.state {
+            case .poweredOff: history.record(.bluetoothOff)
+            case .poweredOn: history.record(.bluetoothOn)
+            case .unauthorized: history.record(.denied)
+            default: break
+            }
+        }
         bluetoothState = peripheral.state
-        if peripheral.state != .poweredOn { clearHealthPeer(); clearTools() }
+        if peripheral.state != .poweredOn {
+            clearHealthPeer()
+            clearTools()
+            healthSubscriptions.removeAll()
+            pendingPongs.removeAll()
+            toolSubscriptions.removeAll()
+            updateSubscribers()
+        }
         logger.info("Peripheral Bluetooth state: \(peripheral.state.rawValue)")
 
         switch peripheral.state {
@@ -360,23 +441,31 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
-        if characteristic.uuid == BLEConstants.toolsUUID, toolsPeer == nil {
-            toolsPeer = central
+        let id = central.identifier
+        switch characteristic.uuid {
+        case BLEConstants.toolsUUID: toolSubscriptions[id] = central
+        case BLEConstants.healthControlCharacteristicUUID: healthSubscriptions[id] = central
+        default: return
         }
-        if characteristic.uuid == BLEConstants.healthControlCharacteristicUUID, healthPeer == nil {
-            healthPeer = central
-            isWatchSubscribed = true
-        }
+        updateSubscribers()
+        let before = directory.active
+        directory.observe(id)
+        if before != directory.active { restoreSelection() }
+        attachSelectedWatch()
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
-        if characteristic.uuid == BLEConstants.toolsUUID, central.identifier == toolsPeer?.identifier {
-            clearTools()
+        let id = central.identifier
+        if characteristic.uuid == BLEConstants.toolsUUID {
+            toolSubscriptions[id] = nil
+            if id == toolsPeer?.identifier { clearTools() }
         }
-        if characteristic.uuid == BLEConstants.healthControlCharacteristicUUID,
-           central.identifier == healthPeer?.identifier {
-            clearHealthPeer()
+        if characteristic.uuid == BLEConstants.healthControlCharacteristicUUID {
+            healthSubscriptions[id] = nil
+            pendingPongs.remove(id)
+            if id == healthPeer?.identifier { clearHealthPeer() }
         }
+        updateSubscribers()
     }
 
     private func clearHealthPeer() {
@@ -405,7 +494,15 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
         if frame.op == 2 {
             // Superseded state and unsent private data must not survive revocation.
             let mask = frame.payload.first ?? 0
-            pendingTools.removeAll { $0.op == 2 || ($0.op == 9 && mask & 16 == 0) || ($0.op == 7 && mask & 8 == 0) }
+            pendingTools.removeAll {
+                $0.op == 2 || $0.op == 16 || ($0.op == 17 && mask & 7 != 7) ||
+                ($0.op == 9 && mask & 16 == 0) || ($0.op == 7 && mask & 8 == 0)
+            }
+        } else if frame.op == ToolOp.cameraState.rawValue || frame.op == ToolOp.countdown.rawValue {
+            // Backpressure must not replay obsolete countdown ticks or recording state.
+            pendingTools.removeAll { $0.op == frame.op }
+        } else if frame.op == ToolOp.result.rawValue {
+            pendingTools.removeAll { $0.op == ToolOp.countdown.rawValue && $0.id == frame.id }
         } else if frame.op == 10 {
             pendingTools.removeAll { $0.op == 9 }
         } else if frame.op == 8 {
@@ -429,6 +526,10 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
             request.value = Data([0x01])
             peripheral.respond(to: request, withResult: .success)
         } else if request.characteristic.uuid == BLEConstants.callStateCharacteristicUUID {
+            guard directory.allows(request.central.identifier), directory.selected?.liveCalls == true else {
+                peripheral.respond(to: request, withResult: .insufficientAuthorization)
+                return
+            }
             request.value = Data([callStateObserver.currentState])
             peripheral.respond(to: request, withResult: .success)
         } else if request.characteristic.uuid == BLEConstants.healthControlCharacteristicUUID {
@@ -444,6 +545,29 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         // Respond once for the entire ATT transaction. Validate before applying any writes.
         guard let first = requests.first else { return }
+        // Standby and pre-HELLO watches still need watchdog PONGs. Keep these
+        // separate from the selected installation's data and ACKs.
+        if requests.count == 1, first.offset == 0,
+           first.characteristic.uuid == BLEConstants.healthControlCharacteristicUUID,
+           first.value == HealthControlCodec.encode(.ping), !receivedHello || !directory.allows(first.central.identifier),
+           healthSubscriptions[first.central.identifier] != nil {
+            pendingPongs.insert(first.central.identifier)
+            drainPongs()
+            peripheral.respond(to: first, withResult: .success)
+            return
+        }
+        if requests.count == 1, first.characteristic.uuid == BLEConstants.toolsUUID,
+           !directory.allows(first.central.identifier), toolSubscriptions[first.central.identifier] != nil,
+           first.offset == 0, let data = first.value, let frame = ToolFrame.decode(data),
+           frame.op == ToolOp.hello.rawValue, frame.payload.isEmpty, frame.id > 0 {
+            matchCodes[first.central.identifier] = ToolConfirmationCode.make(frame.id)
+            peripheral.respond(to: first, withResult: .success)
+            return
+        }
+        guard requests.allSatisfy({ directory.allows($0.central.identifier) }) else {
+            peripheral.respond(to: first, withResult: .insufficientAuthorization)
+            return
+        }
         if requests.contains(where: { $0.characteristic.uuid == BLEConstants.toolsUUID }) {
             guard requests.count == 1, first.offset == 0, let data = first.value,
                   let frame = ToolFrame.decode(data) else {
@@ -460,6 +584,7 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
                 return
             }
             if frame.op == 1 {
+                matchCodes[first.central.identifier] = nil
                 resyncRequested = false
                 pendingTools.removeAll { $0.op == 126 }
             }
@@ -478,6 +603,17 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
                 peripheral.respond(to: first, withResult: .invalidAttributeValueLength)
                 return
             }
+            if uuid == BLEConstants.healthControlCharacteristicUUID,
+               case .hello(let nonce, _, _)? = try? HealthControlCodec.decode(data),
+               !directory.canBind(nonce, to: request.central.identifier) {
+                watchNotice = "This installation is already linked to another watch. Health sync is paused."
+                pendingHealthControl.removeAll()
+                receivedHello = false
+                lastBridgeSignal = nil
+                healthSyncManager.resetLink()
+                peripheral.respond(to: first, withResult: .insufficientAuthorization)
+                return
+            }
             if uuid == BLEConstants.healthDataCharacteristicUUID && !receivedHello {
                 peripheral.respond(to: first, withResult: .unlikelyError)
                 return
@@ -491,11 +627,18 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
                 handleQuickReply(payload)
             } else if request.characteristic.uuid == BLEConstants.healthControlCharacteristicUUID,
                       let data = request.value {
-                if case .hello? = try? HealthControlCodec.decode(data) {
+                // Transport ignores unknown health-control commands entirely (no heartbeat, no HELLO state).
+                guard let command = data.first, HealthControlCommand(rawValue: command) != nil else { continue }
+                let decoded = try? HealthControlCodec.decode(data)
+                if case .hello(let nonce, _, _)? = decoded {
+                    guard directory.bind(nonce, to: request.central.identifier) else { continue }
+                    watchNotice = nil
                     pendingHealthControl.removeAll()
                     receivedHello = true
+                    history.record(.ready)
                 }
-                healthSyncManager.handleControlWrite(data)
+                if receivedHello, decoded != nil { lastBridgeSignal = Date() }
+                healthSyncManager.handleControlWrite(data, from: request.central.identifier)
                 watchHeartbeat.send(())
             } else if request.characteristic.uuid == BLEConstants.healthDataCharacteristicUUID,
                       let data = request.value {
@@ -533,8 +676,18 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
     }
 
     func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
+        drainPongs()
         drainHealthControl()
         drainTools()
+    }
+
+    private func drainPongs() {
+        guard let char = healthControlCharacteristic else { return }
+        for id in pendingPongs {
+            if let peer = healthSubscriptions[id],
+               !peripheralManager.updateValue(HealthControlCodec.encode(.pong), for: char, onSubscribedCentrals: [peer]) { return }
+            pendingPongs.remove(id)
+        }
     }
 
     private func drainHealthControl() {
@@ -546,7 +699,9 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
     }
 
     private func handleQuickReply(_ payload: String) {
-        DispatchQueue.main.async {
+        let generation = selectionGeneration
+        DispatchQueue.main.async { [weak self] in
+            guard self?.selectionGeneration == generation else { return }
             QuickReplyLauncher.shared.deliver(payload)
         }
     }
@@ -568,16 +723,19 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
                 case BLEConstants.callStateCharacteristicUUID: callStateCharacteristic = char
                 case BLEConstants.toolsUUID:
                     toolsCharacteristic = char
-                    toolsPeer = char.subscribedCentrals?.first
+                    for peer in char.subscribedCentrals ?? [] { toolSubscriptions[peer.identifier] = peer }
                 case BLEConstants.healthDataCharacteristicUUID: healthDataCharacteristic = char
                 case BLEConstants.healthControlCharacteristicUUID:
                     healthControlCharacteristic = char
-                    healthPeer = char.subscribedCentrals?.first
-                    isWatchSubscribed = healthPeer != nil
+                    for peer in char.subscribedCentrals ?? [] { healthSubscriptions[peer.identifier] = peer }
                 default: break
                 }
             }
         }
+        updateSubscribers()
+        if subscribers.count == 1, let only = subscribers.first { directory.observe(only) }
+        restoreSelection()
+        attachSelectedWatch()
         if peripheral.isAdvertising {
             isAdvertising = true
         }
@@ -590,29 +748,63 @@ extension PeripheralManager: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         logger.info("Central Bluetooth state: \(central.state.rawValue)")
 
-        if central.state == .poweredOn {
-            startWatchRefresh()
-        } else {
-            stopWatchRefresh()
-            DispatchQueue.main.async {
-                self.discoveredWatches = []
-            }
-        }
+        discoveryReady = central.state == .poweredOn
+        if !discoveryReady && !discoveredWatches.isEmpty { discoveredWatches = [] }
     }
 }
 
 extension PeripheralManager: HealthControlChannel {}
 
 // MARK: - DiscoveredWatch Model
-struct DiscoveredWatch: Identifiable {
+struct DiscoveredWatch: Identifiable, Equatable {
     let id: UUID
     let name: String
     let isConnected: Bool
-    let peripheral: CBPeripheral?
 }
 
 // MARK: - Persisted Watch (for offline display)
-struct PersistedWatch: Codable {
+struct PersistedWatch: Codable, Equatable {
     let id: String // UUID string
     let name: String
+}
+
+/// Only identity or display name changes need persistence. Link changes are
+/// transient and input order must not cause a redraw on every poll.
+struct WatchDiscovery {
+    private static let patterns = ["pixel watch", "galaxy watch", "ticwatch", "fossil", "oppo watch",
+                                   "oneplus watch", "mobvoi", "wear os", "ancs"]
+    private(set) var saved: [PersistedWatch]
+    private(set) var rows: [DiscoveredWatch] = []
+    private var previous: Set<UUID>?
+
+    init(saved: [PersistedWatch]) { self.saved = saved }
+
+    mutating func merge(_ connected: [UUID: String]) -> Bool {
+        // Do not retain unrelated accessory names or identifiers in the cache.
+        var online = Set<UUID>()
+        var changed = false
+        for (id, name) in connected {
+            if let index = saved.firstIndex(where: { $0.id == id.uuidString }) {
+                online.insert(id)
+                guard !name.isEmpty, saved[index].name != name else { continue }
+                saved[index] = PersistedWatch(id: id.uuidString, name: name)
+            } else {
+                let lower = name.lowercased()
+                guard Self.patterns.contains(where: { lower.contains($0) }) else { continue }
+                online.insert(id)
+                saved.append(PersistedWatch(id: id.uuidString, name: name))
+            }
+            changed = true
+        }
+        guard changed || previous != online else { return false }
+        previous = online
+        rows = saved.compactMap { watch -> DiscoveredWatch? in
+            guard let id = UUID(uuidString: watch.id) else { return nil }
+            return DiscoveredWatch(id: id, name: watch.name, isConnected: online.contains(id))
+        }.sorted { a, b in
+            if a.isConnected != b.isConnected { return a.isConnected }
+            return a.name == b.name ? a.id.uuidString < b.id.uuidString : a.name < b.name
+        }
+        return changed
+    }
 }

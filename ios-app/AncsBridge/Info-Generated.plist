@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>WearBridgeWidgetGroup</key>
+	<string>group.$(WEARBRIDGE_BUNDLE_ID)</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -36,13 +38,13 @@
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>WearBridge needs Bluetooth to be discoverable by your watch.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Preview and capture photos with your paired watch while WearBridge Camera is open.</string>
+	<string>Capture photos and optional silent videos with your paired watch while the WearBridge camera preview is visible.</string>
 	<key>NSHealthShareUsageDescription</key>
-	<string>WearBridge writes your watch's heart rate, steps, flights climbed, distance, sleep and workout data into Apple Health.</string>
+	<string>WearBridge shows activity trends, heart rate, sleep, workouts and routes it saved in Apple Health for your selected watch.</string>
 	<key>NSHealthUpdateUsageDescription</key>
-	<string>WearBridge writes your watch's heart rate, steps, flights climbed, distance, sleep and workout data into Apple Health.</string>
+	<string>WearBridge saves heart rate, steps, flights climbed, distance, sleep, workouts and available workout routes from your watch to Apple Health.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Save photos taken with the WearBridge remote shutter.</string>
+	<string>Save photos and silent videos taken with the WearBridge camera to Photos.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIBackgroundModes</key>

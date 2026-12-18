@@ -2,6 +2,25 @@ package com.wearos.ancsbridge.ancs
 
 import com.wearos.ancsbridge.ble.AncsConstants
 
+enum class AppHaptic {
+    DEFAULT, SHORT, DOUBLE, OFF;
+
+    fun next(): AppHaptic = entries[(ordinal + 1) % entries.size]
+
+    companion object {
+        fun fromName(name: String?): AppHaptic = entries.firstOrNull { it.name == name } ?: DEFAULT
+    }
+}
+
+/** Local wall-clock minutes. End is exclusive, including for overnight windows. */
+data class QuietHours(val enabled: Boolean = false, val startMinute: Int = 1320, val endMinute: Int = 420) {
+    fun contains(minute: Int): Boolean {
+        if (!enabled || minute !in 0..1439 || startMinute !in 0..1439 || endMinute !in 0..1439) return false
+        return if (startMinute <= endMinute) minute in startMinute until endMinute
+        else minute >= startMinute || minute < endMinute
+    }
+}
+
 /** Per-app alert setting chosen on the watch. Calls are never affected by it. */
 enum class AppAlertMode {
     /** Display with the normal alert, unless the iPhone sent the ANCS silent flag. */
@@ -46,14 +65,19 @@ object NotificationPolicy {
     fun isAncsSilent(eventFlags: Int): Boolean =
         eventFlags and AncsConstants.EVENT_FLAG_SILENT != 0
 
-    fun decide(mode: AppAlertMode, ancsSilentFlag: Boolean, categoryId: Int): AlertDecision {
+    fun decide(
+        mode: AppAlertMode, ancsSilentFlag: Boolean, categoryId: Int,
+        quiet: Boolean = false, favorite: Boolean = false, mutedUntil: Long = 0L, now: Long = 0L
+    ): AlertDecision {
         if (isCallCategory(categoryId)) {
             return AlertDecision(display = true, silent = false, recordHistory = true)
         }
         return when (mode) {
             AppAlertMode.BLOCK -> AlertDecision(display = false, silent = false, recordHistory = false)
             AppAlertMode.SILENT -> AlertDecision(display = true, silent = true, recordHistory = true)
-            AppAlertMode.ALLOW -> AlertDecision(display = true, silent = ancsSilentFlag, recordHistory = true)
+            AppAlertMode.ALLOW -> AlertDecision(
+                display = true, silent = ancsSilentFlag || now < mutedUntil || (quiet && !favorite), recordHistory = true
+            )
         }
     }
 }

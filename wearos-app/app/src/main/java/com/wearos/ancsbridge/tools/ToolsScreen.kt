@@ -20,15 +20,20 @@ import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.Text
 
 @Composable
-fun ToolsScreen(onBack: () -> Unit) {
+fun ToolsScreen(page: String = "tools", onBack: () -> Unit) {
     var timer by remember { mutableIntStateOf(0) }
     var count by remember { mutableIntStateOf(1) }
     val pending = WatchTools.outstanding.containsValue(WatchTools.LABEL_CAPTURE)
+    val zoomPending = WatchTools.outstanding.containsValue(WatchTools.LABEL_ZOOM)
+    val flashPending = WatchTools.outstanding.containsValue(WatchTools.LABEL_FLASH)
+    val videoStarting = WatchTools.outstanding.containsValue(WatchTools.LABEL_VIDEO)
+    val videoStopping = WatchTools.outstanding.containsValue(WatchTools.LABEL_VIDEO_STOP)
+    val extras = WatchTools.canExtras()
     ScalingLazyColumn(
         modifier = Modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        item { ListHeader { Text("Tools") } }
+        item { ListHeader { Text(when (page) { "camera" -> "Camera"; "find" -> "Find phone"; else -> "Tools" }) } }
         item {
             Text(
                 WatchTools.statusText,
@@ -57,16 +62,34 @@ fun ToolsScreen(onBack: () -> Unit) {
                 )
             }
         }
-        if (WatchTools.ringLocal || WatchTools.ringRemote) {
+        if (page != "camera" && (WatchTools.ringLocal || WatchTools.ringRemote)) {
             item {
                 Text("Ringing", textAlign = TextAlign.Center, fontSize = 13.sp)
+            }
+        }
+        if (page == "find") {
+            if (!WatchTools.canRing() && !WatchTools.ringRemote && !WatchTools.ringLocal) {
+                item { Text("Enable Find ring in iPhone Tools", textAlign = TextAlign.Center) }
+            }
+            ringControls()
+            item { Button(onClick = onBack) { Text("Back") } }
+            return@ScalingLazyColumn
+        }
+        if (WatchTools.countdownSeconds > 0) {
+            item {
+                Text(
+                    "Photo in ${WatchTools.countdownSeconds}s",
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                    textAlign = TextAlign.Center,
+                    fontSize = 15.sp
+                )
             }
         }
         if (!WatchTools.canCapture()) {
             item { Text("Open WearBridge Camera on iPhone", textAlign = TextAlign.Center) }
         } else if (pending) {
             item { Button(onClick = { WatchTools.startCancel() }) { Text("Cancel capture") } }
-        } else {
+        } else if (!WatchTools.cameraOccupied()) {
             item { Button(onClick = { WatchTools.startCapture(timer, count) }) { Text("Take photo") } }
             item {
                 Button(onClick = { timer = when (timer) { 0 -> 3; 3 -> 10; else -> 0 } }) {
@@ -80,19 +103,68 @@ fun ToolsScreen(onBack: () -> Unit) {
             }
             item { Button(onClick = { WatchTools.startFlip() }) { Text("Flip camera") } }
         }
-        item {
-            Button(onClick = { WatchTools.startRemoteRing() }, enabled = WatchTools.canRing() && !WatchTools.ringRemote) {
-                Text("Ring phone")
+        if (extras) {
+            // Stop stays reachable while recording, even during a capture.
+            if (WatchTools.isRecording || videoStarting) {
+                item {
+                    Text(
+                        when {
+                            videoStopping -> "Waiting for Photos…"
+                            WatchTools.isRecording -> "Recording (silent)"
+                            else -> "Waiting for video confirmation…"
+                        },
+                        textAlign = TextAlign.Center,
+                        fontSize = 13.sp
+                    )
+                }
+                item {
+                    Button(onClick = { WatchTools.stopVideo() }, enabled = !videoStopping) {
+                        Text(if (videoStopping) "Stopping…" else "Stop video")
+                    }
+                }
+            }
+            if (!WatchTools.cameraOccupied() && WatchTools.maxZoom > 1) {
+                item {
+                    Button(
+                        onClick = {
+                            val next = if (WatchTools.zoom >= WatchTools.maxZoom) 1 else WatchTools.zoom + 1
+                            WatchTools.startZoom(next)
+                        },
+                        enabled = !zoomPending
+                    ) {
+                        Text(if (zoomPending) "Zoom…" else "Zoom: ${WatchTools.zoom}x")
+                    }
+                }
+            }
+            if (!WatchTools.cameraOccupied() && WatchTools.flashSupported) {
+                item {
+                    Button(
+                        onClick = { WatchTools.startFlash(!WatchTools.flashOn) },
+                        enabled = !flashPending
+                    ) {
+                        Text(
+                            when {
+                                flashPending -> "Flash…"
+                                WatchTools.flashOn -> "Flash: on"
+                                else -> "Flash: off"
+                            }
+                        )
+                    }
+                }
+            }
+            if (WatchTools.videoArmed && !WatchTools.cameraOccupied()) {
+                item {
+                    Button(onClick = { WatchTools.startVideo() }, enabled = !WatchTools.cameraBusy) {
+                        Text("Silent video · 60s max")
+                    }
+                }
             }
         }
-        item {
-            Button(
-                onClick = { WatchTools.stopAllAlerts() },
-                enabled = WatchTools.ringLocal || WatchTools.ringRemote
-            ) {
-                Text("Stop alerts")
-            }
+        if (page == "camera") {
+            item { Button(onClick = onBack) { Text("Back") } }
+            return@ScalingLazyColumn
         }
+        ringControls()
         item { ListHeader { Text("Contacts") } }
         if (WatchTools.contacts.isEmpty()) {
             item {
@@ -110,5 +182,16 @@ fun ToolsScreen(onBack: () -> Unit) {
             }
         }
         item { Button(onClick = onBack) { Text("Back") } }
+    }
+}
+
+private fun androidx.wear.compose.foundation.lazy.ScalingLazyListScope.ringControls() {
+    item {
+        Button(onClick = { WatchTools.startRemoteRing() }, enabled = WatchTools.canRing()) { Text("Ring phone") }
+    }
+    item {
+        Button(onClick = { WatchTools.stopAllAlerts() }, enabled = WatchTools.ringLocal || WatchTools.ringRemote) {
+            Text("Stop alerts")
+        }
     }
 }

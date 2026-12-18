@@ -1,0 +1,31 @@
+[
+  {
+    "name": "legacy HELLO", "kind": "hello", "valid": true,
+    "hex": "01ddccbbaaff0807060504030201",
+    "installNonce": 2864434397, "typeBitmap": 255, "cursorRecordId": 72623859790382856
+  },
+  {
+    "name": "watch offer", "kind": "caps", "valid": true,
+    "hex": "0b0200f703000000000000",
+    "version": 2, "recordCaps": 1015, "featureCaps": 0
+  },
+  {
+    "name": "phone accepts all offered tags", "kind": "capsReply", "valid": true,
+    "hex": "0c0200f703000000000000",
+    "version": 2, "recordCaps": 1015, "featureCaps": 0
+  },
+  {
+    "name": "phone accepts only HR and distance", "kind": "capsReply", "valid": true,
+    "hex": "0c02000102000000000000",
+    "version": 2, "recordCaps": 513, "featureCaps": 0
+  },
+  {
+    "name": "unsigned fields before masking", "kind": "caps", "valid": true,
+    "hex": "0b02000100008078563412",
+    "version": 2, "recordCaps": 2147483649, "featureCaps": 305419896
+  },
+  { "name": "extra CAPS byte", "kind": "caps", "valid": false, "hex": "0b0200f70300000000000000" },
+  { "name": "short CAPS", "kind": "caps", "valid": false, "hex": "0b0200f7030000000000" },
+  { "name": "extra reply byte", "kind": "capsReply", "valid": false, "hex": "0c0200f70300000000000000" },
+  { "name": "short reply", "kind": "capsReply", "valid": false, "hex": "0c0200f7030000000000" }
+]

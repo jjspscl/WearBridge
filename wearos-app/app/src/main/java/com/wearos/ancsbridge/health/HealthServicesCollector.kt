@@ -105,6 +105,7 @@ class HealthServicesCollector(
     private var hrBlocked = false
     private var lastHrTs: Long? = null
     private val pendingRecords = mutableListOf<HealthRecordEntity>()
+    private var checkpoints = CheckpointDelta(emptyList())
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -114,6 +115,7 @@ class HealthServicesCollector(
             val pct = percent * 100 / scale
             val now = System.currentTimeMillis()
             if (pct != lastBatteryPercent || now - lastBatteryRecordMs > 3_600_000L) {
+                if (pct != lastBatteryPercent) com.wearos.ancsbridge.tools.ToolsPages.refreshStatus(ctx, battery = true)
                 lastBatteryPercent = pct
                 lastBatteryRecordMs = now
                 post {
@@ -284,14 +286,16 @@ class HealthServicesCollector(
                 emptyList()
             }
             commit(records)
-        } else if (pendingRecords.isNotEmpty()) {
+        } else if (pendingRecords.isNotEmpty() || checkpoints.needsRetry) {
             commit(emptyList())
         }
         reconcile()
     }
 
     private suspend fun restoreCheckpoints() {
-        val rows = dao.loadCheckpoints().associateBy { it.name }
+        val loaded = dao.loadCheckpoints()
+        checkpoints = CheckpointDelta(loaded)
+        val rows = loaded.associateBy { it.name }
         rows[CP_STEPS_BUCKET]?.let {
             if (it.pendingTotal > 0) stepsBucket.restore(StepsBucket.Entry(it.pendingTotal, it.pendingStart, it.pendingEnd))
         }
@@ -301,7 +305,7 @@ class HealthServicesCollector(
     }
 
     /**
-     * Writes outgoing records plus the full current checkpoint in one transaction.
+     * Writes outgoing records plus changed checkpoints in one transaction.
      * A pending bucket with no steps is kept; an empty bucket removes its row.
      */
     private suspend fun commit(records: List<HealthRecordEntity>) {
@@ -323,7 +327,9 @@ class HealthServicesCollector(
         // checkpoint must include those same rows before advancing the counters.
         pendingRecords += records
         withContext(NonCancellable) {
-            dao.commitTransition(pendingRecords, upserts, deletes)
+            checkpoints.commit(pendingRecords.toList(), upserts, deletes) { r, u, d ->
+                dao.commitTransition(r, u, d)
+            }
             if (pendingRecords.isNotEmpty()) {
                 pendingRecords.clear()
                 onRecordsAvailable()

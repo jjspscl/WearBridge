@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Compact health-bridge status card: last sync, records written, per-type
-/// counts, watch battery, and the last error (if any).
+/// counts and the last error (if any).
 struct HealthSyncCard: View {
     @ObservedObject var health: HealthSyncManager
     @Environment(\.scenePhase) private var scenePhase
@@ -25,7 +25,7 @@ struct HealthSyncCard: View {
                 Spacer()
 
                 if health.pendingWorkout {
-                    Text("Workout in progress")
+                    Text("Receiving workout")
                         .font(.caption2)
                         .foregroundColor(.blue)
                         .padding(.horizontal, 8)
@@ -37,9 +37,8 @@ struct HealthSyncCard: View {
 
             HStack(spacing: 16) {
                 statTile(value: health.lastSync.map { Self.relativeFormatter.localizedString(for: $0, relativeTo: Date()) } ?? "—",
-                         label: "Last sync")
-                statTile(value: "\(health.recordsWritten)", label: "Records written")
-                statTile(value: health.lastBatteryPercent.map { "\($0)%" } ?? "—", label: "Watch battery")
+                         label: "Last Health save")
+                statTile(value: "\(health.recordsWritten)", label: "Saves this session")
             }
 
             if !health.perTypeCounts.isEmpty {

@@ -1,7 +1,106 @@
 import SwiftUI
+import CoreBluetooth
+
+enum BridgeState: String {
+    case offline = "Watch offline"
+    case waiting = "Waiting for watch handshake"
+    case connected = "Bridge connected"
+    case stale = "Watch signal overdue"
+    case off = "Bluetooth off"
+    case denied = "Allow Bluetooth in Settings"
+    case unavailable = "Bluetooth unavailable"
+
+    static func current(bluetooth: CBManagerState, subscribed: Bool, signal: Date?, now: Date) -> Self {
+        switch bluetooth {
+        case .poweredOff: return .off
+        case .unauthorized: return .denied
+        case .poweredOn:
+            guard subscribed else { return .offline }
+            guard let signal else { return .waiting }
+            return now.timeIntervalSince(signal) > 360 ? .stale : .connected
+        default: return .unavailable
+        }
+    }
+}
+
+private struct BridgeDashboard: View {
+    @ObservedObject var manager: PeripheralManager
+    @ObservedObject var health: HealthSyncManager
+    @Binding var showRepair: Bool
+    @State private var phoneBattery = "Unavailable"
+    @State private var enabledMonitoring = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { clock in
+            let state = BridgeState.current(bluetooth: manager.bluetoothState, subscribed: manager.isWatchSubscribed,
+                                            signal: manager.lastBridgeSignal, now: clock.date)
+            VStack(alignment: .leading, spacing: 14) {
+                NavigationLink { WatchManagementView(manager: manager) } label: {
+                    Label(manager.directory.selected?.title ?? "Manage watches", systemImage: "applewatch")
+                }
+                if let notice = manager.watchNotice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+                Label(state.rawValue, systemImage: state == .connected ? "checkmark.circle.fill" : "antenna.radiowaves.left.and.right")
+                    .font(.headline).foregroundStyle(state == .connected ? Color.green : Color.primary)
+                if let signal = manager.lastBridgeSignal {
+                    Text("Last signal \(signal, style: .relative) ago").font(.caption).foregroundStyle(.secondary)
+                }
+                Divider()
+                LabeledContent("iPhone", value: phoneBattery)
+                LabeledContent(state == .connected ? "Watch" : "Last watch reading") {
+                    if let level = health.lastBatteryPercent, let date = health.lastBatteryDate {
+                        VStack(alignment: .trailing) {
+                            Text("\(level)%")
+                            Text("\(date, style: .relative) ago").font(.caption)
+                            if clock.date.timeIntervalSince(date) > 1800 { Text("Stale").font(.caption).foregroundStyle(.orange) }
+                        }
+                    } else { Text("Waiting for reading") }
+                }
+                if let saved = health.lastSync {
+                    LabeledContent("Last Health save") { Text("\(saved, style: .relative) ago") }
+                }
+                if state == .denied {
+                    Link("Open app settings", destination: URL(string: UIApplication.openSettingsURLString)!)
+                } else if state == .off {
+                    Text("Turn on Bluetooth in iPhone Settings.").font(.subheadline)
+                } else if state != .connected {
+                    Text("Keep the devices nearby. On your watch, open WearBridge and tap Reconnect.").font(.subheadline)
+                    Button("Repair connection") {
+                        manager.history.record(.repair)
+                        manager.refreshConnectedWatches()
+                        showRepair = true
+                    }.buttonStyle(.borderedProminent).disabled(manager.bluetoothState != .poweredOn)
+                }
+                NavigationLink { ConnectionHistoryView(history: manager.history) } label: {
+                    Label("Connection history", systemImage: "clock.arrow.circlepath")
+                }
+            }.padding().background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        }
+        .onAppear {
+            if !UIDevice.current.isBatteryMonitoringEnabled {
+                UIDevice.current.isBatteryMonitoringEnabled = true
+                enabledMonitoring = true
+            }
+            readBattery()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryLevelDidChangeNotification)) { _ in readBattery() }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.batteryStateDidChangeNotification)) { _ in readBattery() }
+        .onDisappear {
+            if enabledMonitoring { UIDevice.current.isBatteryMonitoringEnabled = false; enabledMonitoring = false }
+        }
+    }
+
+    private func readBattery() {
+        let phone = UIDevice.current
+        guard phone.batteryLevel >= 0 else { phoneBattery = "Unavailable"; return }
+        let suffix = phone.batteryState == .charging ? " · Charging" : phone.batteryState == .full ? " · Full" : ""
+        phoneBattery = "\(Int((phone.batteryLevel * 100).rounded()))%\(suffix)"
+    }
+}
 
 struct StatusView: View {
     @EnvironmentObject var viewModel: BLEViewModel
+    @Environment(\.scenePhase) private var scene
+    let selected: Bool
     @State private var showFeatureSheet = false
     @State private var showAddWatch = false
 
@@ -10,8 +109,8 @@ struct StatusView: View {
             ScrollView {
                 VStack(spacing: 20) {
 
-                    // Status Banner
-                    statusBanner
+                    BridgeDashboard(manager: viewModel.peripheralManager,
+                                    health: viewModel.peripheralManager.healthSyncManager, showRepair: $showAddWatch)
                         .padding(.horizontal)
                         .padding(.top, 8)
 
@@ -22,7 +121,7 @@ struct StatusView: View {
                         Text(error).font(.caption).foregroundStyle(.secondary)
                     }
 
-                    // Features Card — editorial style
+                    DisclosureGroup("About WearBridge") {
                     VStack(alignment: .leading, spacing: 0) {
                         // Illustration
                         ZStack {
@@ -126,7 +225,7 @@ struct StatusView: View {
                             // Trust points
                             VStack(alignment: .leading, spacing: 6) {
                                 trustPoint(icon: "lock.shield", text: "End-to-end local — no servers, no cloud")
-                                trustPoint(icon: "bolt", text: "Instant delivery via BLE, under 1 second")
+                                trustPoint(icon: "bolt", text: "Direct Bluetooth connection")
                                 trustPoint(icon: "apps.iphone", text: "75+ apps with native icons")
                             }
                             .padding(.top, 2)
@@ -158,9 +257,11 @@ struct StatusView: View {
                     }
                     .padding(.horizontal)
 
+                    }.padding(.horizontal)
+
                     // Your Watches
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Your Watches")
+                        Text("Bluetooth devices")
                             .font(.subheadline)
                             .fontWeight(.semibold)
                             .foregroundColor(.secondary)
@@ -213,7 +314,7 @@ struct StatusView: View {
                                                     .font(.body)
                                                     .fontWeight(.medium)
                                                     .foregroundColor(.primary)
-                                                Text(isActive ? "Active — receiving notifications" : "Paired — not connected")
+                                                Text(isActive ? "Connected to iOS" : "Previously seen · offline")
                                                     .font(.caption)
                                                     .foregroundColor(isActive ? .green : .secondary)
                                             }
@@ -260,24 +361,21 @@ struct StatusView: View {
                         .padding(.horizontal)
                     }
 
-                    // Health Sync
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Health Sync")
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                            .foregroundColor(.secondary)
-                            .textCase(.uppercase)
-                            .padding(.horizontal)
-
-                        HealthSyncCard(health: viewModel.peripheralManager.healthSyncManager)
-                            .padding(.horizontal)
-                    }
-
                     Spacer(minLength: 20)
                 }
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("WearBridge")
+            .task(id: discoveryEnabled) {
+                // Only this visible list needs CoreBluetooth's connected-device
+                // lookup. SwiftUI cancels the task on navigation or scene loss.
+                guard discoveryEnabled else { return }
+                while !Task.isCancelled {
+                    viewModel.peripheralManager.refreshConnectedWatches()
+                    do { try await Task.sleep(for: .seconds(10), tolerance: .seconds(1)) }
+                    catch { return }
+                }
+            }
             .sheet(isPresented: $showFeatureSheet) {
                 FeatureDetailSheet()
             }
@@ -287,32 +385,8 @@ struct StatusView: View {
         }
     }
 
-    // MARK: - Status Banner
-
-    private var statusBanner: some View {
-        HStack(spacing: 14) {
-            Circle()
-                .fill(statusColor.opacity(0.15))
-                .frame(width: 48, height: 48)
-                .overlay(
-                    Image(systemName: statusIcon)
-                        .font(.title3)
-                        .foregroundColor(statusColor)
-                )
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(statusTitle)
-                    .font(.headline)
-                Text(statusSubtitle)
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-            }
-
-            Spacer()
-        }
-        .padding(16)
-        .background(statusColor.opacity(0.08))
-        .cornerRadius(14)
+    private var discoveryEnabled: Bool {
+        selected && scene == .active && !showAddWatch && !showFeatureSheet && viewModel.peripheralManager.discoveryReady
     }
 
     // MARK: - Watch Thumbnail
@@ -377,54 +451,6 @@ struct StatusView: View {
 
     // MARK: - Helpers
 
-    private var statusIcon: String {
-        switch viewModel.peripheralManager.bluetoothState {
-        case .poweredOn:
-            return connectedWatchCount == 0 ? "antenna.radiowaves.left.and.right" : "checkmark.circle.fill"
-        case .poweredOff: return "xmark.circle.fill"
-        case .unauthorized: return "lock.circle.fill"
-        default: return "circle.dashed"
-        }
-    }
-
-    private var statusColor: Color {
-        switch viewModel.peripheralManager.bluetoothState {
-        case .poweredOn: return .green
-        case .poweredOff: return .red
-        case .unauthorized: return .orange
-        default: return .gray
-        }
-    }
-
-    /// Saved watches that are offline are in `discoveredWatches` too.
-    private var connectedWatchCount: Int {
-        viewModel.peripheralManager.discoveredWatches.filter(\.isConnected).count
-    }
-
-    private var statusTitle: String {
-        let count = connectedWatchCount
-        switch viewModel.peripheralManager.bluetoothState {
-        case .poweredOn:
-            return count > 0 ? "Connected" : "ANCS Active"
-        case .poweredOff: return "Bluetooth Off"
-        case .unauthorized: return "Bluetooth Denied"
-        default: return "Unavailable"
-        }
-    }
-
-    private var statusSubtitle: String {
-        let count = connectedWatchCount
-        switch viewModel.peripheralManager.bluetoothState {
-        case .poweredOn:
-            return count > 0
-                ? "Notifications flowing to \(count) watch\(count > 1 ? "es" : "")"
-                : "Waiting for a watch to connect"
-        case .poweredOff: return "Turn on Bluetooth to forward notifications"
-        case .unauthorized: return "Allow Bluetooth access in Settings"
-        default: return "Bluetooth is not available"
-        }
-    }
-
     private func showBluetoothSettings() {
         if let url = URL(string: UIApplication.openSettingsURLString) {
             UIApplication.shared.open(url)
@@ -449,7 +475,7 @@ struct FeatureDetailSheet: View {
                         featureDetail(icon: "bell.badge", color: .blue, title: "Notifications",
                                       description: "Real-time notification mirroring with 75+ app icon mappings. Messages, emails, calendar alerts, and more.")
                         featureDetail(icon: "text.bubble", color: .purple, title: "Quick Reply",
-                                      description: "Decline calls with a preset message sent via Siri Shortcuts. Customizable in Settings.")
+                                      description: "Edit decline messages in Call replies on your watch. Set up the reply Shortcut in iPhone Settings → Quick Reply Messages.")
                         featureDetail(icon: "arrow.triangle.2.circlepath", color: .orange, title: "Auto Reconnect",
                                       description: "Stays connected with exponential backoff. Auto-starts on watch reboot.")
                         featureDetail(icon: "lock.shield", color: .mint, title: "Fully Local",

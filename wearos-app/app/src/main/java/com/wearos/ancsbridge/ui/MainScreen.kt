@@ -59,15 +59,19 @@ fun StartupPermissionScreen(openSettings: () -> Unit) {
 
 @SuppressLint("MissingPermission")
 @Composable
-fun MainScreen(viewModel: MainViewModel, onPairWithoutApp: () -> Unit, openTools: Boolean = false) {
+fun MainScreen(viewModel: MainViewModel, onPairWithoutApp: () -> Unit, initialPage: String = "home") {
     var showPairScreen by remember { mutableStateOf(false) }
-    var page by rememberSaveable { mutableStateOf(if (openTools) "tools" else "home") }
+    var page by rememberSaveable { mutableStateOf(initialPage) }
     BackHandler(page != "home") { page = "home" }
 
-    if (page == "tools") {
-        ToolsScreen { page = "home" }
+    if (page == "tools" || page == "camera" || page == "find") {
+        ToolsScreen(page) { page = "home" }
     } else if (page == "alerts") {
         NotificationSettingsScreen { page = "home" }
+    } else if (page == "replies") {
+        CallReplySettings { page = "home" }
+    } else if (page == "status") {
+        DeviceStatusScreen(viewModel = viewModel) { page = "home" }
     } else if (showPairScreen) {
         PairNewDeviceScreen(
             viewModel = viewModel,
@@ -79,14 +83,16 @@ fun MainScreen(viewModel: MainViewModel, onPairWithoutApp: () -> Unit, openTools
             viewModel = viewModel,
             onPairNewDevice = { showPairScreen = true },
             onTools = { page = "tools" },
-            onAlerts = { page = "alerts" }
+            onAlerts = { page = "alerts" },
+            onReplies = { page = "replies" },
+            onStatus = { page = "status" }
         )
     }
 }
 
 @SuppressLint("MissingPermission")
 @Composable
-fun HomeScreen(viewModel: MainViewModel, onPairNewDevice: () -> Unit, onTools: () -> Unit, onAlerts: () -> Unit) {
+fun HomeScreen(viewModel: MainViewModel, onPairNewDevice: () -> Unit, onTools: () -> Unit, onAlerts: () -> Unit, onReplies: () -> Unit, onStatus: () -> Unit) {
     val connectionState by viewModel.connectionState.collectAsState()
     val healthMtuBlocked by viewModel.healthMtuBlocked.collectAsState()
 
@@ -102,6 +108,8 @@ fun HomeScreen(viewModel: MainViewModel, onPairNewDevice: () -> Unit, onTools: (
 
         item { Button(onClick = onTools) { Text("Camera & tools") } }
         item { Button(onClick = onAlerts) { Text("Notifications") } }
+        item { Button(onClick = onStatus) { Text("Device status") } }
+        item { Button(onClick = onReplies) { Text("Call replies") } }
         when (connectionState) {
             is ConnectionState.Connected -> {
                 val deviceName = (connectionState as ConnectionState.Connected).deviceName ?: "iPhone"

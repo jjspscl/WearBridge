@@ -6,8 +6,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "1.1"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "3"
 
 targets:
   AncsBridge:
@@ -27,18 +27,19 @@ targets:
       path: AncsBridge/Info-Generated.plist
       properties:
         CFBundleDisplayName: "WearBridge"
+        WearBridgeWidgetGroup: group.$(WEARBRIDGE_BUNDLE_ID)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSRequiresIPhoneOS: true
         NSSupportsLiveActivities: true
         CFBundleURLTypes:
           - CFBundleURLSchemes: [wearbridge]
-        NSCameraUsageDescription: Preview and capture photos with your paired watch while WearBridge Camera is open.
-        NSPhotoLibraryAddUsageDescription: Save photos taken with the WearBridge remote shutter.
+        NSCameraUsageDescription: Capture photos and optional silent videos with your paired watch while the WearBridge camera preview is visible.
+        NSPhotoLibraryAddUsageDescription: Save photos and silent videos taken with the WearBridge camera to Photos.
         NSBluetoothAlwaysUsageDescription: "WearBridge needs Bluetooth to connect to your watch and forward notifications."
         NSBluetoothPeripheralUsageDescription: "WearBridge needs Bluetooth to be discoverable by your watch."
-        NSHealthShareUsageDescription: "WearBridge writes your watch's heart rate, steps, flights climbed, distance, sleep and workout data into Apple Health."
-        NSHealthUpdateUsageDescription: "WearBridge writes your watch's heart rate, steps, flights climbed, distance, sleep and workout data into Apple Health."
+        NSHealthShareUsageDescription: "WearBridge shows activity trends, heart rate, sleep, workouts and routes it saved in Apple Health for your selected watch."
+        NSHealthUpdateUsageDescription: "WearBridge saves heart rate, steps, flights climbed, distance, sleep, workouts and available workout routes from your watch to Apple Health."
         UIBackgroundModes:
           - bluetooth-peripheral
         UILaunchScreen: {}
@@ -72,6 +73,7 @@ targets:
     settings:
       base:
         INFOPLIST_FILE: WatchStatus/Info.plist
+        CODE_SIGN_ENTITLEMENTS: WatchStatus/WatchStatus.entitlements
         PRODUCT_BUNDLE_IDENTIFIER: $(WEARBRIDGE_BUNDLE_ID).status
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.9"

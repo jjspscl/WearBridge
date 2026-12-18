@@ -200,4 +200,92 @@ class ToolFrameTest {
         assertRejectsEncode(ToolFrame(9, 1L, byteArrayOf(1, 1, 0x41)))
         assertRejectsEncode(ToolFrame(9, 1L, byteArrayOf(0, 1) + ByteArray(13)))
     }
+
+    // MARK: camera extension ops 16..21 (decimal). B7 v1 layout unchanged.
+
+    @Test
+    fun `camera extension fixtures encode to the shared bytes`() {
+        assertArrayEquals(hex("01 10 01 00 00 00 1f 05 05"), ToolFrame(16, 1L, byteArrayOf(31, 5, 5)).encode())
+        assertArrayEquals(hex("01 11 07 00 00 00 0a"), ToolFrame(17, 7L, byteArrayOf(10)).encode())
+        assertArrayEquals(hex("01 12 02 00 00 00 03"), ToolFrame(18, 2L, byteArrayOf(3)).encode())
+        assertArrayEquals(hex("01 13 03 00 00 00 01"), ToolFrame(19, 3L, byteArrayOf(1)).encode())
+        assertArrayEquals(hex("01 14 04 00 00 00"), ToolFrame(20, 4L).encode())
+        assertArrayEquals(hex("01 15 05 00 00 00"), ToolFrame(21, 5L).encode())
+    }
+
+    @Test
+    fun `camera extension fixtures decode to the same fields`() {
+        val decoded = ToolFrame.decode(hex("01 10 01 00 00 00 1f 05 05"))
+
+        assertNotNull(decoded)
+        assertEquals(16, decoded!!.op)
+        assertEquals(1L, decoded.id)
+        assertArrayEquals(byteArrayOf(31, 5, 5), decoded.payload)
+    }
+
+    @Test
+    fun `camera extension boundary payloads decode`() {
+        assertNotNull(ToolFrame.decode(hex("01 10 01 00 00 00 00 01 01")))
+        assertNotNull(ToolFrame.decode(hex("01 10 01 00 00 00 1f 05 01")))
+        assertNotNull(ToolFrame.decode(hex("01 11 01 00 00 00 00")))
+        assertNotNull(ToolFrame.decode(hex("01 11 01 00 00 00 0a")))
+        assertNotNull(ToolFrame.decode(hex("01 12 01 00 00 00 01")))
+        assertNotNull(ToolFrame.decode(hex("01 12 01 00 00 00 05")))
+        assertNotNull(ToolFrame.decode(hex("01 13 01 00 00 00 00")))
+        assertNotNull(ToolFrame.decode(hex("01 13 01 00 00 00 01")))
+        assertNotNull(ToolFrame.decode(hex("01 14 01 00 00 00")))
+        assertNotNull(ToolFrame.decode(hex("01 15 01 00 00 00")))
+    }
+
+    @Test
+    fun `camera state outside flags, zoom bounds or size is rejected`() {
+        assertNull(ToolFrame.decode(hex("01 10 01 00 00 00 20 05 05"))) // flags > 31
+        assertNull(ToolFrame.decode(hex("01 10 01 00 00 00 00 00 00"))) // maxZoom 0
+        assertNull(ToolFrame.decode(hex("01 10 01 00 00 00 00 06 01"))) // maxZoom 6
+        assertNull(ToolFrame.decode(hex("01 10 01 00 00 00 00 05 00"))) // zoom 0
+        assertNull(ToolFrame.decode(hex("01 10 01 00 00 00 00 03 04"))) // zoom > maxZoom
+        assertNull(ToolFrame.decode(hex("01 10 01 00 00 00 00 05"))) // short
+        assertNull(ToolFrame.decode(hex("01 10 01 00 00 00 00 05 05 00"))) // long
+    }
+
+    @Test
+    fun `countdown zoom flash and video ops reject invalid payloads`() {
+        assertNull(ToolFrame.decode(hex("01 11 01 00 00 00 0b"))) // countdown 11
+        assertNull(ToolFrame.decode(hex("01 11 01 00 00 00 ff")))
+        assertNull(ToolFrame.decode(hex("01 11 01 00 00 00"))) // empty
+        assertNull(ToolFrame.decode(hex("01 11 01 00 00 00 0a 0a")))
+        assertNull(ToolFrame.decode(hex("01 12 01 00 00 00 00"))) // zoom 0
+        assertNull(ToolFrame.decode(hex("01 12 01 00 00 00 06"))) // zoom 6
+        assertNull(ToolFrame.decode(hex("01 12 01 00 00 00"))) // empty
+        assertNull(ToolFrame.decode(hex("01 12 01 00 00 00 01 01")))
+        assertNull(ToolFrame.decode(hex("01 13 01 00 00 00 02"))) // flash 2
+        assertNull(ToolFrame.decode(hex("01 13 01 00 00 00"))) // empty
+        assertNull(ToolFrame.decode(hex("01 14 01 00 00 00 00"))) // video start takes no payload
+        assertNull(ToolFrame.decode(hex("01 15 01 00 00 00 00"))) // video stop takes no payload
+    }
+
+    @Test
+    fun `opcodes outside 1 to 10 and 16 to 21 are rejected`() {
+        assertNull(ToolFrame.decode(hex("01 0f 01 00 00 00")))
+        assertNull(ToolFrame.decode(hex("01 16 01 00 00 00")))
+        assertRejectsEncode(ToolFrame(15, 1L))
+        assertRejectsEncode(ToolFrame(22, 1L))
+    }
+
+    @Test
+    fun `encode rejects invalid camera extension frames`() {
+        assertRejectsEncode(ToolFrame(16, 1L, byteArrayOf(32, 5, 5)))
+        assertRejectsEncode(ToolFrame(16, 1L, byteArrayOf(0, 0, 0)))
+        assertRejectsEncode(ToolFrame(16, 1L, byteArrayOf(0, 6, 1)))
+        assertRejectsEncode(ToolFrame(16, 1L, byteArrayOf(0, 5, 6)))
+        assertRejectsEncode(ToolFrame(16, 1L, byteArrayOf(0, 3, 4)))
+        assertRejectsEncode(ToolFrame(16, 1L, byteArrayOf(0, 5)))
+        assertRejectsEncode(ToolFrame(17, 1L, byteArrayOf(11)))
+        assertRejectsEncode(ToolFrame(17, 1L))
+        assertRejectsEncode(ToolFrame(18, 1L, byteArrayOf(0)))
+        assertRejectsEncode(ToolFrame(18, 1L, byteArrayOf(6)))
+        assertRejectsEncode(ToolFrame(19, 1L, byteArrayOf(2)))
+        assertRejectsEncode(ToolFrame(20, 1L, byteArrayOf(0)))
+        assertRejectsEncode(ToolFrame(21, 1L, byteArrayOf(0)))
+    }
 }

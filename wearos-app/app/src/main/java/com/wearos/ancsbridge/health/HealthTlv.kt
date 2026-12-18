@@ -68,6 +68,17 @@ object HealthTlv {
     const val CMD_TRIGGER_RESULT = 0x08
     const val CMD_APP_LIST_REQ = 0x09
     const val CMD_APP_LIST = 0x0A
+    const val CMD_CAPS = 0x0B
+    const val CMD_CAPS_REPLY = 0x0C
+
+    /** CAPS/CAPS_REPLY version this build speaks. Other versions are ignored. */
+    const val CAPS_VERSION = 2
+
+    /** Watch record caps: bit (tag − 1) per record type; tags 1,2,3,5,6,7,8,9,10 (tag 4 excluded). */
+    const val CAPS_RECORD_CAPS = 0x3F7L
+
+    /** Legacy record caps used when no usable CAPS_REPLY arrives. */
+    const val LEGACY_RECORD_CAPS = 0xF7L
 
     // Remote trigger kinds (TRIGGER_LIST)
     const val TRIGGER_KIND_PACKAGE = 0
@@ -209,6 +220,8 @@ object HealthTlv {
         data class TriggerResult(val index: Int, val result: Int) : ControlMessage()
         object AppListReq : ControlMessage()
         data class AppList(val chunkIndex: Int, val isFinal: Boolean, val entries: List<AppInfo>) : ControlMessage()
+        data class Caps(val version: Int, val recordCaps: Long, val featureCaps: Long) : ControlMessage()
+        data class CapsReply(val version: Int, val recordCaps: Long, val featureCaps: Long) : ControlMessage()
     }
 
     /** One entry of the watch's stored remote-trigger list (see protocol §Remote triggers). */
@@ -363,6 +376,25 @@ object HealthTlv {
     /** Encoder for the iOS-only APP_LIST_REQ (exists to pin golden vectors in tests). */
     fun appListReq(): ByteArray = byteArrayOf(CMD_APP_LIST_REQ.toByte())
 
+    /** Watch → phone capability announcement, sent right after HELLO. Exactly 11 bytes. */
+    fun caps(
+        version: Int = CAPS_VERSION,
+        recordCaps: Long = CAPS_RECORD_CAPS,
+        featureCaps: Long = 0L
+    ): ByteArray = capsBytes(CMD_CAPS, version, recordCaps, featureCaps)
+
+    /** Encoder for the phone's CAPS_REPLY (exists to pin golden vectors in tests). */
+    fun capsReply(
+        version: Int = CAPS_VERSION,
+        recordCaps: Long = CAPS_RECORD_CAPS,
+        featureCaps: Long = 0L
+    ): ByteArray = capsBytes(CMD_CAPS_REPLY, version, recordCaps, featureCaps)
+
+    private fun capsBytes(cmd: Int, version: Int, recordCaps: Long, featureCaps: Long): ByteArray =
+        ByteWriter(11).apply {
+            u8(cmd); u16(version); u32(recordCaps); u32(featureCaps)
+        }.toByteArray()
+
     /**
      * Splits the watch's launchable apps into APP_LIST chunk writes, each
      * ≤ maxBytes TOTAL (cmd + chunk_index + is_final + entries). Entries never
@@ -495,6 +527,8 @@ object HealthTlv {
                 }
                 ControlMessage.AppList(chunkIndex, isFinal, entries)
             }
+            CMD_CAPS -> ControlMessage.Caps(r.u16(), r.u32(), r.u32())
+            CMD_CAPS_REPLY -> ControlMessage.CapsReply(r.u16(), r.u32(), r.u32())
             else -> throw CodecException("unknown control command $cmd")
         }.also { if (r.remaining() != 0) throw CodecException("trailing bytes in control message") }
     }

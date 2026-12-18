@@ -61,6 +61,17 @@ class BleConnectionManager(private val context: Context) {
             val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
             return adapter?.bondedDevices?.firstOrNull { it.address == address }
         }
+        fun bondedIPhone(context: Context): BluetoothDevice? {
+            if (context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED) return null
+            savedIPhone(context)?.let { return it }
+            val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
+            return manager.adapter?.bondedDevices?.firstOrNull { device ->
+                val name = device.name.orEmpty()
+                name.contains("iPhone", ignoreCase = true) || name.contains("AncsBrid", ignoreCase = true) ||
+                    name.contains("AppleToWe", ignoreCase = true) || name.contains("WearBrid", ignoreCase = true)
+            }
+        }
         private const val MAX_WRITE_ATTEMPTS = 5
         private const val WRITE_RETRY_DELAY_MS = 150L
 
@@ -856,21 +867,7 @@ class BleConnectionManager(private val context: Context) {
     /**
      * Get the bonded iPhone device if one exists.
      */
-    fun getBondedIPhone(): BluetoothDevice? {
-        savedIPhone(context)?.let { return it }
-        val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
-        val adapter = bluetoothManager.adapter ?: return null
-        return adapter.bondedDevices?.firstOrNull { device ->
-            val name = device.name ?: ""
-            name.contains("iPhone", ignoreCase = true) ||
-                name.contains("AncsBrid", ignoreCase = true) ||
-                name.contains("AncsBridge", ignoreCase = true) ||
-                name.contains("AppleToWe", ignoreCase = true) ||
-                name.contains("AppleToWearOS", ignoreCase = true) ||
-                name.contains("WearBridge", ignoreCase = true) ||
-                name.contains("WearBrid", ignoreCase = true)
-        }
-    }
+    fun getBondedIPhone(): BluetoothDevice? = bondedIPhone(context)
 
     private fun subscribeToCharacteristic(characteristic: BluetoothGattCharacteristic) {
         val gatt = this.gatt ?: return

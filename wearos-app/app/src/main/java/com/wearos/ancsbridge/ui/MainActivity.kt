@@ -28,6 +28,8 @@ import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.SleepSessionRecord
 import androidx.lifecycle.lifecycleScope
+import com.wearos.ancsbridge.ancs.AncsService
+import com.wearos.ancsbridge.ancs.NotificationActionReceiver
 import com.wearos.ancsbridge.ui.theme.AncsBridgeTheme
 import kotlinx.coroutines.launch
 import com.wearos.ancsbridge.viewmodel.MainViewModel
@@ -40,6 +42,12 @@ internal val STARTUP_REQUIRED_PERMISSIONS = listOf(
 
 internal fun canStartBridge(granted: (String) -> Boolean): Boolean = STARTUP_REQUIRED_PERMISSIONS.all(granted)
 
+internal fun shortcutPage(page: String?, legacyTools: Boolean): String = when (page) {
+    "camera", "find", "status" -> page
+    null -> if (legacyTools) "tools" else "home"
+    else -> "home"
+}
+
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
@@ -48,8 +56,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        dismissLocalCard(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra("open_tools", false)) launchSequence++
+        if (intent.hasExtra("wearbridge_page") || intent.getBooleanExtra("open_tools", false)) launchSequence++
     }
 
     private val permissionLauncher = registerForActivityResult(
@@ -84,6 +93,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) dismissLocalCard(intent)
 
         requestPermissionsIfNeeded()
 
@@ -91,7 +101,9 @@ class MainActivity : ComponentActivity() {
             AncsBridgeTheme {
                 if (startupReady) {
                     key(launchSequence) {
-                        MainScreen(viewModel, ::requestAdvertisePermissionAndPair, intent.getBooleanExtra("open_tools", false))
+                        val destination = shortcutPage(intent.getStringExtra("wearbridge_page"),
+                            intent.getBooleanExtra("open_tools", false))
+                        MainScreen(viewModel, ::requestAdvertisePermissionAndPair, destination)
                     }
                 } else {
                     StartupPermissionScreen {
@@ -100,6 +112,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun dismissLocalCard(intent: Intent) {
+        if (intent.action != NotificationActionReceiver.ACTION_LOCAL_DISMISS) return
+        val uid = intent.getLongExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_UID, -1)
+        if (uid >= 0) AncsService.onLocalDismiss(uid)
+        intent.removeExtra(NotificationActionReceiver.EXTRA_NOTIFICATION_UID)
     }
 
     override fun onResume() {

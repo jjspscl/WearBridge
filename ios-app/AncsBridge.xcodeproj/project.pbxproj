@@ -7,6 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		D9AB11110000000000000005 /* RouteTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9AB22220000000000000005 /* RouteTrace.swift */; };
+		D9AB11110000000000000006 /* WorkoutRouteReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9AB22220000000000000006 /* WorkoutRouteReader.swift */; };
+		D9AB11110000000000000007 /* WorkoutRouteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9AB22220000000000000007 /* WorkoutRouteView.swift */; };
+		D9AB11110000000000000008 /* WorkoutRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9AB22220000000000000008 /* WorkoutRouteTests.swift */; };
+		D9AB11110000000000000001 /* HealthHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9AB22220000000000000001 /* HealthHistory.swift */; };
+		D9AB11110000000000000002 /* HealthHistoryReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9AB22220000000000000002 /* HealthHistoryReader.swift */; };
+		D9AB11110000000000000003 /* HealthDashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9AB22220000000000000003 /* HealthDashboard.swift */; };
+		D9AB11110000000000000004 /* HealthHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9AB22220000000000000004 /* HealthHistoryTests.swift */; };
 		F11750000000000000000001 /* CompanionTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11760000000000000000001; };
 		F11750000000000000000002 /* ToolCameraController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11760000000000000000002; };
 		F11750000000000000000003 /* ToolContactPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = F11760000000000000000003; };
@@ -71,6 +79,14 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		D9AB22220000000000000005 /* RouteTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteTrace.swift; sourceTree = "<group>"; };
+		D9AB22220000000000000006 /* WorkoutRouteReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutRouteReader.swift; sourceTree = "<group>"; };
+		D9AB22220000000000000007 /* WorkoutRouteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutRouteView.swift; sourceTree = "<group>"; };
+		D9AB22220000000000000008 /* WorkoutRouteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutRouteTests.swift; sourceTree = "<group>"; };
+		D9AB22220000000000000001 /* HealthHistory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthHistory.swift; sourceTree = "<group>"; };
+		D9AB22220000000000000002 /* HealthHistoryReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthHistoryReader.swift; sourceTree = "<group>"; };
+		D9AB22220000000000000003 /* HealthDashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthDashboard.swift; sourceTree = "<group>"; };
+		D9AB22220000000000000004 /* HealthHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthHistoryTests.swift; sourceTree = "<group>"; };
 		F11770000000000000000001 /* Shared.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Shared.xcconfig; sourceTree = "<group>"; };
 		F11760000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionTools.swift; sourceTree = "<group>"; };
 		F11760000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolCameraController.swift; sourceTree = "<group>"; };
@@ -164,6 +180,8 @@
 				8B0BF9F2B6715DF8C2DDD8B8 /* AddWatchView.swift */,
 				BE26FD7165900DB79D1EAA05 /* ContentView.swift */,
 				926709A8DA80CA9A3D795E25 /* HealthSyncCard.swift */,
+				D9AB22220000000000000003 /* HealthDashboard.swift */,
+				D9AB22220000000000000007 /* WorkoutRouteView.swift */,
 				03B56BE4BCAB856A9AFE50DB /* HowItWorksView.swift */,
 				0C4E6DA939E59F8521934572 /* QuickReplySettingsView.swift */,
 				BE23C48EE7171805E83E7C74 /* SettingsView.swift */,
@@ -209,6 +227,8 @@
 				F11710000000000000000002 /* ToolFrameTests.swift */,
 				5DAFE504FCCF42292D6F4FE8 /* AncsBridgeTests.swift */,
 				E5C424526FD5854D77A9A6FD /* HealthTLVTests.swift */,
+				D9AB22220000000000000004 /* HealthHistoryTests.swift */,
+				D9AB22220000000000000008 /* WorkoutRouteTests.swift */,
 			);
 			path = AncsBridgeTests;
 			sourceTree = "<group>";
@@ -238,6 +258,10 @@
 			children = (
 				F1F7C5723595F7C7E1C9B34B /* AckedRecordsStore.swift */,
 				44ABF7EEC7E05D1F959C7838 /* HealthKitWriter.swift */,
+				D9AB22220000000000000001 /* HealthHistory.swift */,
+				D9AB22220000000000000002 /* HealthHistoryReader.swift */,
+				D9AB22220000000000000005 /* RouteTrace.swift */,
+				D9AB22220000000000000006 /* WorkoutRouteReader.swift */,
 				3CDE9D700281B6E0D5267605 /* HealthSyncManager.swift */,
 				2B97157A77222F4E5E4CA300 /* HealthTLV.swift */,
 			);
@@ -371,6 +395,12 @@
 				BAF4F26B9E9AC17651F796F1 /* ConnectionState.swift in Sources */,
 				B95E39797258FB0B69F70575 /* ContentView.swift in Sources */,
 				EF4C33FB24ED674DA1913166 /* HealthKitWriter.swift in Sources */,
+				D9AB11110000000000000001 /* HealthHistory.swift in Sources */,
+				D9AB11110000000000000002 /* HealthHistoryReader.swift in Sources */,
+				D9AB11110000000000000003 /* HealthDashboard.swift in Sources */,
+				D9AB11110000000000000005 /* RouteTrace.swift in Sources */,
+				D9AB11110000000000000006 /* WorkoutRouteReader.swift in Sources */,
+				D9AB11110000000000000007 /* WorkoutRouteView.swift in Sources */,
 				01CA779B1132563684CEB21B /* HealthSyncCard.swift in Sources */,
 				D1F48C50EA6CBDBC807C840E /* HealthSyncManager.swift in Sources */,
 				DD9340FAB07FAED55ED3B215 /* HealthTLV.swift in Sources */,
@@ -394,6 +424,8 @@
 				EE03FF684C5486654CB942D5 /* AncsBridgeTests.swift in Sources */,
 				F11700000000000000000002 /* ToolFrameTests.swift in Sources */,
 				A4E80E43CAB2EB1050FAE2EC /* HealthTLVTests.swift in Sources */,
+				D9AB11110000000000000004 /* HealthHistoryTests.swift in Sources */,
+				D9AB11110000000000000008 /* WorkoutRouteTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -414,10 +446,11 @@
 			baseConfigurationReference = F11770000000000000000001 /* Shared.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = WatchStatus/WatchStatus.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = WatchStatus/Info.plist;
-				MARKETING_VERSION = 1.1;
-				CURRENT_PROJECT_VERSION = 2;
+				MARKETING_VERSION = 2.0.0;
+				CURRENT_PROJECT_VERSION = 3;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID).status";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -431,10 +464,11 @@
 			baseConfigurationReference = F11770000000000000000001 /* Shared.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = WatchStatus/WatchStatus.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = WatchStatus/Info.plist;
-				MARKETING_VERSION = 1.1;
-				CURRENT_PROJECT_VERSION = 2;
+				MARKETING_VERSION = 2.0.0;
+				CURRENT_PROJECT_VERSION = 3;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID).status";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -605,13 +639,13 @@
 				CODE_SIGN_ENTITLEMENTS = AncsBridge/AncsBridge.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				INFOPLIST_FILE = "AncsBridge/Info-Generated.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 2.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.9;
@@ -628,13 +662,13 @@
 				CODE_SIGN_ENTITLEMENTS = AncsBridge/AncsBridge.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				INFOPLIST_FILE = "AncsBridge/Info-Generated.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 2.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.9;
