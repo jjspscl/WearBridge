@@ -154,7 +154,23 @@ Use the watch's exact `adb devices` entry after `-s` if it differs. Disable wire
 
 ### iPhone companion
 
-Open `ios-app/AncsBridge.xcodeproj` in Xcode. Select the same signing team for AncsBridge and WatchStatus. Set a unique app bundle ID and use that ID with `.status` appended for the extension. Select a physical iPhone running iOS 26+. Verify that provisioning includes HealthKit, then build and run. Keep local signing settings out of commits.
+For physical iPhone builds, create a local signing file from the checked-in example:
+
+```bash
+cp -n ios-app/Config/Local.xcconfig.example ios-app/Config/Local.xcconfig
+```
+
+Edit the ignored `ios-app/Config/Local.xcconfig` and replace the placeholders for device builds only:
+
+```
+DEVELOPMENT_TEAM[sdk=iphoneos*] = YOUR_TEAM_ID
+WEARBRIDGE_BUNDLE_ID[sdk=iphoneos*] = your.unique.bundle.id
+```
+
+- Use your own team ID and a unique bundle ID. WatchStatus uses the same team and automatically appends `.status` to the bundle ID.
+- Open `ios-app/AncsBridge.xcodeproj` in Xcode, select a physical iPhone running iOS 26+, verify that provisioning includes HealthKit, then build and run.
+- Simulator and CI builds need no `Local.xcconfig`; they use the unsigned defaults.
+- Keep `Local.xcconfig` and other local signing settings out of commits.
 
 ## Setup
 

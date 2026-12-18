@@ -1,0 +1,3 @@
+// Defaults for the app and its Live Activity extension, including CI.
+WEARBRIDGE_BUNDLE_ID = com.wearos.ancsbridge.companion
+#include? "Local.xcconfig"

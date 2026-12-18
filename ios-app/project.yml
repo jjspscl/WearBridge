@@ -13,6 +13,9 @@ targets:
   AncsBridge:
     type: application
     platform: iOS
+    configFiles:
+      Debug: Config/Shared.xcconfig
+      Release: Config/Shared.xcconfig
     sources:
       - AncsBridge
     dependencies:
@@ -43,14 +46,10 @@ targets:
           - UIInterfaceOrientationPortrait
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.wearos.ancsbridge.companion
-        "PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]": com.wearos.ancsbridge.companion
+        PRODUCT_BUNDLE_IDENTIFIER: $(WEARBRIDGE_BUNDLE_ID)
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_ENTITLEMENTS: AncsBridge/AncsBridge.entitlements
-        # Set your own Apple Developer team (Personal Team works); or delete and
-        # pass DEVELOPMENT_TEAM via xcodebuild. Regenerate with: xcodegen generate
-        DEVELOPMENT_TEAM: ""
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "YES"
       configs:
@@ -64,13 +63,17 @@ targets:
   WatchStatus:
     type: app-extension
     platform: iOS
+    configFiles:
+      Debug: Config/Shared.xcconfig
+      Release: Config/Shared.xcconfig
     sources:
       - WatchStatus/WatchStatusWidget.swift
       - AncsBridge/Model/WatchStatusAttributes.swift
     settings:
       base:
         INFOPLIST_FILE: WatchStatus/Info.plist
-        PRODUCT_BUNDLE_IDENTIFIER: com.wearos.ancsbridge.companion.status
+        PRODUCT_BUNDLE_IDENTIFIER: $(WEARBRIDGE_BUNDLE_ID).status
+        CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1"
         SKIP_INSTALL: YES

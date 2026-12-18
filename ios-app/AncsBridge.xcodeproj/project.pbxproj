@@ -26,10 +26,10 @@
 		246322911A02C982C0331924 /* StatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 076673E488AFB468ED2E2EF9 /* StatusView.swift */; };
 		25BCDC2B3260F8615BAF50A9 /* PairedDevice.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6C58B6974D26A3FA57422FB /* PairedDevice.swift */; };
 		3444128F7B515916482238DB /* CallStateObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDDD1DF5401A97F3ECA524FC /* CallStateObserver.swift */; };
-		7B1C2D3E4F50617283940A1B /* QuickReplyLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C2D3E4F50617283940A1B2C /* QuickReplyLauncher.swift */; };
 		3DA84E7D7CE3E1D3A54D315E /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 77C36C2AFA8EA8C56AF8471D /* Assets.xcassets */; };
 		4181448E736418ED1E58AEFC /* AddWatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0BF9F2B6715DF8C2DDD8B8 /* AddWatchView.swift */; };
 		5A538DB399C1CBD93A665EBA /* QuickReplyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72C8FAE0AB0196096C3D7552 /* QuickReplyStore.swift */; };
+		7B1C2D3E4F50617283940A1B /* QuickReplyLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C2D3E4F50617283940A1B2C /* QuickReplyLauncher.swift */; };
 		82720B21F804C968AD00A3C8 /* AckedRecordsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1F7C5723595F7C7E1C9B34B /* AckedRecordsStore.swift */; };
 		98910C98FC720871E4544C25 /* HowItWorksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03B56BE4BCAB856A9AFE50DB /* HowItWorksView.swift */; };
 		9B3BB8D8B67A12F25A4D6F26 /* AncsBridgeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC04AAF2152DC8E522F12619 /* AncsBridgeApp.swift */; };
@@ -71,6 +71,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		F11770000000000000000001 /* Shared.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Shared.xcconfig; sourceTree = "<group>"; };
 		F11760000000000000000001 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionTools.swift; sourceTree = "<group>"; };
 		F11760000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolCameraController.swift; sourceTree = "<group>"; };
 		F11760000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolContactPicker.swift; sourceTree = "<group>"; };
@@ -92,15 +93,15 @@
 		4027EE6B08DD2500C1BF6E94 /* BLEConstants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLEConstants.swift; sourceTree = "<group>"; };
 		44ABF7EEC7E05D1F959C7838 /* HealthKitWriter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthKitWriter.swift; sourceTree = "<group>"; };
 		4CD7E830A5834A54112C3678 /* PeripheralManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeripheralManager.swift; sourceTree = "<group>"; };
-		8C2D3E4F50617283940A1B2C /* QuickReplyLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickReplyLauncher.swift; sourceTree = "<group>"; };
 		523A43621478CD12C73CC964 /* Info-Generated.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "Info-Generated.plist"; sourceTree = "<group>"; };
-		5D80699CA7470D90625E8874 /* AncsBridge.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = AncsBridge.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5D80699CA7470D90625E8874 /* AncsBridge.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AncsBridge.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5DAFE504FCCF42292D6F4FE8 /* AncsBridgeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AncsBridgeTests.swift; sourceTree = "<group>"; };
 		6B64A6B42E55DCF830BD9501 /* BLEViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BLEViewModel.swift; sourceTree = "<group>"; };
 		72C8FAE0AB0196096C3D7552 /* QuickReplyStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickReplyStore.swift; sourceTree = "<group>"; };
 		77C36C2AFA8EA8C56AF8471D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		7B91955A82AADE3A9B904BE5 /* TriggersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TriggersView.swift; sourceTree = "<group>"; };
 		8B0BF9F2B6715DF8C2DDD8B8 /* AddWatchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddWatchView.swift; sourceTree = "<group>"; };
+		8C2D3E4F50617283940A1B2C /* QuickReplyLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickReplyLauncher.swift; sourceTree = "<group>"; };
 		926709A8DA80CA9A3D795E25 /* HealthSyncCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSyncCard.swift; sourceTree = "<group>"; };
 		BE23C48EE7171805E83E7C74 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		BE26FD7165900DB79D1EAA05 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
@@ -175,6 +176,7 @@
 		75797B85B8E553F548549EFA = {
 			isa = PBXGroup;
 			children = (
+				F11770000000000000000001 /* Shared.xcconfig */,
 				12327BD4CA00F54E1445A6CF /* AncsBridge */,
 				F11710000000000000000005 /* WatchStatusWidget.swift */,
 				A51378B4BAE23CCC2D763669 /* AncsBridgeTests */,
@@ -304,7 +306,6 @@
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
 					92B3FE8C95BD8A47F92B4590 = {
-						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -410,12 +411,14 @@
 /* Begin XCBuildConfiguration section */
 		F11740000000000000000002 = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = F11770000000000000000001 /* Shared.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = WatchStatus/Info.plist;
 				MARKETING_VERSION = 1.1;
 				CURRENT_PROJECT_VERSION = 2;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wearos.ancsbridge.companion.status;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID).status";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.9;
@@ -425,12 +428,14 @@
 		};
 		F11740000000000000000003 = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = F11770000000000000000001 /* Shared.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = WatchStatus/Info.plist;
 				MARKETING_VERSION = 1.1;
 				CURRENT_PROJECT_VERSION = 2;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wearos.ancsbridge.companion.status;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID).status";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.9;
@@ -448,7 +453,6 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.wearos.AncsBridgeTests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -466,7 +470,6 @@
 					"@executable_path/Frameworks",
 					"@loader_path/Frameworks",
 				);
-				GENERATE_INFOPLIST_FILE = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.wearos.AncsBridgeTests;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -595,6 +598,7 @@
 		};
 		9ECA0A8CA1CDE904EB5213BD /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = F11770000000000000000001 /* Shared.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
@@ -602,15 +606,13 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
-				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = "AncsBridge/Info-Generated.plist";
-				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]" = com.wearos.ancsbridge.companion;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wearos.ancsbridge.companion;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = 1;
@@ -619,6 +621,7 @@
 		};
 		C7C740F3E4E596D189B97B1F /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = F11770000000000000000001 /* Shared.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
@@ -626,15 +629,13 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
-				DEVELOPMENT_TEAM = "";
 				INFOPLIST_FILE = "AncsBridge/Info-Generated.plist";
-				"PRODUCT_BUNDLE_IDENTIFIER[sdk=iphonesimulator*]" = com.wearos.ancsbridge.companion;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.1;
-				PRODUCT_BUNDLE_IDENTIFIER = com.wearos.ancsbridge.companion;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.9;
 				TARGETED_DEVICE_FAMILY = 1;

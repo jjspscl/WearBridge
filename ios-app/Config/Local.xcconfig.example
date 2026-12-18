@@ -1,0 +1,4 @@
+// Copy to Local.xcconfig and replace both values for physical iPhone builds.
+// WatchStatus uses the same team and appends .status to this bundle ID.
+DEVELOPMENT_TEAM[sdk=iphoneos*] = YOUR_TEAM_ID
+WEARBRIDGE_BUNDLE_ID[sdk=iphoneos*] = com.example.wearbridge

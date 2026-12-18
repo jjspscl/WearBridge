@@ -42,6 +42,7 @@ captures/
 *.kotlin_module
 
 # iOS / Xcode
+/ios-app/Config/Local.xcconfig
 ios-app/build/
 ios-app/DerivedData/
 DerivedData/
