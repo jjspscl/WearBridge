@@ -1,6 +1,10 @@
 package com.wearos.ancsbridge.ui
 
 import android.annotation.SuppressLint
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.wearos.ancsbridge.ancs.NotificationSettingsScreen
+import com.wearos.ancsbridge.tools.ToolsScreen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,10 +59,16 @@ fun StartupPermissionScreen(openSettings: () -> Unit) {
 
 @SuppressLint("MissingPermission")
 @Composable
-fun MainScreen(viewModel: MainViewModel, onPairWithoutApp: () -> Unit) {
+fun MainScreen(viewModel: MainViewModel, onPairWithoutApp: () -> Unit, openTools: Boolean = false) {
     var showPairScreen by remember { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf(if (openTools) "tools" else "home") }
+    BackHandler(page != "home") { page = "home" }
 
-    if (showPairScreen) {
+    if (page == "tools") {
+        ToolsScreen { page = "home" }
+    } else if (page == "alerts") {
+        NotificationSettingsScreen { page = "home" }
+    } else if (showPairScreen) {
         PairNewDeviceScreen(
             viewModel = viewModel,
             onDismiss = { showPairScreen = false },
@@ -67,14 +77,16 @@ fun MainScreen(viewModel: MainViewModel, onPairWithoutApp: () -> Unit) {
     } else {
         HomeScreen(
             viewModel = viewModel,
-            onPairNewDevice = { showPairScreen = true }
+            onPairNewDevice = { showPairScreen = true },
+            onTools = { page = "tools" },
+            onAlerts = { page = "alerts" }
         )
     }
 }
 
 @SuppressLint("MissingPermission")
 @Composable
-fun HomeScreen(viewModel: MainViewModel, onPairNewDevice: () -> Unit) {
+fun HomeScreen(viewModel: MainViewModel, onPairNewDevice: () -> Unit, onTools: () -> Unit, onAlerts: () -> Unit) {
     val connectionState by viewModel.connectionState.collectAsState()
     val healthMtuBlocked by viewModel.healthMtuBlocked.collectAsState()
 
@@ -88,6 +100,8 @@ fun HomeScreen(viewModel: MainViewModel, onPairNewDevice: () -> Unit) {
             }
         }
 
+        item { Button(onClick = onTools) { Text("Camera & tools") } }
+        item { Button(onClick = onAlerts) { Text("Notifications") } }
         when (connectionState) {
             is ConnectionState.Connected -> {
                 val deviceName = (connectionState as ConnectionState.Connected).deviceName ?: "iPhone"

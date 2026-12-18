@@ -19,6 +19,12 @@ Use the fork's `main` as the integration baseline for new topic branches. Build 
 - Passive HR requires foreground and background body-sensor grants on target SDK 35. Room v2 stores unfinished step buckets and the daily high-water marks. Daily totals rebaseline after restart and local midnight; equal, stale and decreasing totals create no records. Activity during downtime or counter resets may be omitted.
 - No sleep inference, ECG or SpO2 implementation is claimed.
 
+## Companion tools
+
+- See `docs/companion-protocol.md` for the optional encrypted B7 channel and hardware acceptance checks. Watch `tools/` and iOS `AncsBridge/Tools/` share 6–20 byte frames. Compare the decimal code before granting camera, ringing or selected-contact access. B7 has independent peer binding and session recovery; existing health compatibility rules still apply.
+- Watch Tile and short-text complication open Camera & tools. Capture requires an active, visible iPhone preview. A successful capture RESULT follows Photos persistence. Ring alerts expire after 30 seconds; background iPhone alerts depend on notification settings. Selected contacts stay in memory for the session. No reliable incoming number is available for caller matching.
+- Watch Notifications offers Allow/Silent/Block, body hiding and optional searchable session history (50 alerts). Swipes remain local; use explicit ANCS actions. The System tab starts a Live Activity with a Tools shortcut. The embedded WatchStatus target needs its own provisioning and a bundle ID prefixed by the device app's ID. Unsigned simulator builds use the repository's default ID.
+
 ## Next session
 
 Test BLE subscriptions with media active, incoming notifications, screen lock, airplane mode and reconnect. Check a synthetic 12345 cm payload saves 123.45 m and a repeated batch creates no duplicate. Verify denied permissions cannot stall later allowed metrics, and that reinstalling the watch app cannot cause ID collisions. Test one watch at a time. Review peer binding and per-metric consent before wider use. Validate walking/running distance attribution against non-walking exercise and avoid overlap with imported workouts. Measure battery use on a stable watch before changing sampling cadence.
@@ -31,9 +37,11 @@ Test BLE subscriptions with media active, incoming notifications, screen lock, a
 
 ## Validation status
 
-Application and test sources: `189bdde` (Galaxy Health integration). Re-run checks after changes to either app.
+Application and test sources: companion tools 1.1 (build 2), 2026-12-18. Re-run checks after changes to either app.
 
 - Offline integrity checks passed. A synthetic SQLite check matched migration 1→2 against the Room-generated checkpoint DDL and retained existing queue and source rows. On-device migration remains unverified.
-- `bash scripts/test-mac.sh` passed: 99 watch JVM tests, debug APK assembly, unsigned Xcode build and 59 XCTest cases on the iOS 26.5 simulator. The unsigned host reported a missing HealthKit entitlement. Tests used synthetic records and mocked saves; physical HealthKit persistence remains unverified.
+- `bash scripts/test-mac.sh` passed: 140 watch JVM tests, debug APK assembly, unsigned iOS simulator build with embedded WatchStatus extension and 129 XCTest cases. The unsigned host reported a missing HealthKit entitlement. Tests used synthetic records and mocked saves; physical HealthKit persistence remains unverified.
+- Version 1.1 (build 2) validation: Gradle reused the 140 passing JVM tests and assembled the debug APK; 129 simulator tests passed. Installed on Galaxy Watch4 and iPhone and read back both versions. Watch upgrade retained app data and the installed APK checksum matched. Signed iPhone build included the HealthKit entitlement and WatchStatus extension. Extension signing used the existing app team and a matching bundle prefix in a temporary project copy.
+- Installation only. Verify B7 restoration, queued-command expiry, consent revocation, shutter and Photos saves, ringing under Silent/Focus, contact transfer, notification sound and privacy, Tile/complication launch and Live Activity refresh on paired hardware. Release builds and store distribution were not tested.
 - Galaxy Watch4 (API 36): first launch exposed a Bluetooth bond lookup before permission approval, causing a crash. After gating the UI and service, the corrected debug APK was installed and its checksum verified. MainActivity and the connection service were running. Pairing with an iPhone, reconnects, notifications and health transfer remain unverified.
 - See `docs/health/health-ble-protocol.md` for remaining device checks. Upgrade both companions together. Pre-upgrade watermarks cannot establish individual saves. A replay of previously saved records using legacy metadata may duplicate them. Legacy sleep summaries remain unsaved and expire under the watch retention policy.

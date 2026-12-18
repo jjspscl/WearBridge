@@ -24,6 +24,7 @@ class PeripheralManager: NSObject, ObservableObject {
     /// True while a watch holds a subscription to the health-control
     /// characteristic — the practical "bridge connected" signal for UI.
     @Published private(set) var isWatchSubscribed = false
+    let watchHeartbeat = PassthroughSubject<Void, Never>()
 
     let settingsStore = SettingsStore()
 
@@ -38,6 +39,12 @@ class PeripheralManager: NSObject, ObservableObject {
     private var healthPeer: CBCentral?
     private var receivedHello = false
     private var pendingHealthControl: [Data] = []
+    let tools = CompanionTools()
+    private var toolsCharacteristic: CBMutableCharacteristic?
+    private var toolsPeer: CBCentral?
+    private var restoredLegacyService: CBMutableService?
+    private var resyncRequested = false
+    private var pendingTools: [ToolFrame] = []
 
     /// Health bridge: decodes B6 batches, writes to HealthKit, acks via B5.
     let healthSyncManager = HealthSyncManager()
@@ -84,6 +91,10 @@ class PeripheralManager: NSObject, ObservableObject {
         }
         // Wire up health bridge acks/time-sync through this manager's B5 characteristic
         healthSyncManager.channel = self
+        tools.send = { [weak self] frame in self?.enqueueTool(frame) }
+        tools.discardContact = { [weak self] id in
+            self?.pendingTools.removeAll { $0.op == 9 && $0.id == id }
+        }
         // Remote triggers live in SettingsStore; pushed after HELLO and on edits
         healthSyncManager.triggersProvider = { [weak self] in
             self?.settingsStore.remoteTriggers ?? []
@@ -288,6 +299,10 @@ class PeripheralManager: NSObject, ObservableObject {
             permissions: [.writeable, .writeEncryptionRequired]
         )
 
+        toolsCharacteristic = CBMutableCharacteristic(
+            type: BLEConstants.toolsUUID, properties: [.notify, .notifyEncryptionRequired, .write],
+            value: nil, permissions: [.writeable, .writeEncryptionRequired]
+        )
         companionService = CBMutableService(
             type: BLEConstants.companionServiceUUID,
             primary: true
@@ -297,7 +312,8 @@ class PeripheralManager: NSObject, ObservableObject {
             quickReplyCharacteristic,
             callStateCharacteristic!,
             healthControlCharacteristic!,
-            healthDataCharacteristic!
+            healthDataCharacteristic!,
+            toolsCharacteristic!
         ]
 
         peripheralManager.add(companionService!)
@@ -311,12 +327,17 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
 
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         bluetoothState = peripheral.state
-        if peripheral.state != .poweredOn { clearHealthPeer() }
+        if peripheral.state != .poweredOn { clearHealthPeer(); clearTools() }
         logger.info("Peripheral Bluetooth state: \(peripheral.state.rawValue)")
 
         switch peripheral.state {
         case .poweredOn:
+            if let legacy = restoredLegacyService {
+                peripheral.remove(legacy)
+                restoredLegacyService = nil
+            }
             setupServices()
+            if toolsPeer != nil, tools.connectedPeer == nil { requestToolsHello() }
             if settingsStore.autoAdvertise {
                 startAdvertising()
             }
@@ -339,6 +360,9 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
+        if characteristic.uuid == BLEConstants.toolsUUID, toolsPeer == nil {
+            toolsPeer = central
+        }
         if characteristic.uuid == BLEConstants.healthControlCharacteristicUUID, healthPeer == nil {
             healthPeer = central
             isWatchSubscribed = true
@@ -346,6 +370,9 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
+        if characteristic.uuid == BLEConstants.toolsUUID, central.identifier == toolsPeer?.identifier {
+            clearTools()
+        }
         if characteristic.uuid == BLEConstants.healthControlCharacteristicUUID,
            central.identifier == healthPeer?.identifier {
             clearHealthPeer()
@@ -358,6 +385,43 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
         receivedHello = false
         isWatchSubscribed = false
         healthSyncManager.resetLink()
+    }
+
+    private func clearTools() {
+        toolsPeer = nil
+        resyncRequested = false
+        pendingTools.removeAll()
+        tools.disconnect()
+    }
+
+    private func requestToolsHello() {
+        guard !resyncRequested, toolsPeer != nil else { return }
+        resyncRequested = true
+        enqueueTool(ToolFrame(op: 126, id: 1, payload: []))
+    }
+
+    private func enqueueTool(_ frame: ToolFrame) {
+        guard let peer = toolsPeer, frame.data.count <= peer.maximumUpdateValueLength else { return }
+        if frame.op == 2 {
+            // Superseded state and unsent private data must not survive revocation.
+            let mask = frame.payload.first ?? 0
+            pendingTools.removeAll { $0.op == 2 || ($0.op == 9 && mask & 16 == 0) || ($0.op == 7 && mask & 8 == 0) }
+        } else if frame.op == 10 {
+            pendingTools.removeAll { $0.op == 9 }
+        } else if frame.op == 8 {
+            pendingTools.removeAll { $0.op == 7 }
+        }
+        guard pendingTools.count < 128 || frame.op == 2 || frame.op == 8 || frame.op == 10 else { return }
+        pendingTools.append(frame)
+        drainTools()
+    }
+
+    private func drainTools() {
+        guard let peer = toolsPeer, let channel = toolsCharacteristic else { return }
+        while let frame = pendingTools.first {
+            guard peripheralManager.updateValue(frame.data, for: channel, onSubscribedCentrals: [peer]) else { return }
+            pendingTools.removeFirst()
+        }
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
@@ -380,6 +444,29 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         // Respond once for the entire ATT transaction. Validate before applying any writes.
         guard let first = requests.first else { return }
+        if requests.contains(where: { $0.characteristic.uuid == BLEConstants.toolsUUID }) {
+            guard requests.count == 1, first.offset == 0, let data = first.value,
+                  let frame = ToolFrame.decode(data) else {
+                peripheral.respond(to: first, withResult: .invalidAttributeValueLength)
+                return
+            }
+            guard first.central.identifier == toolsPeer?.identifier else {
+                peripheral.respond(to: first, withResult: .insufficientAuthorization)
+                return
+            }
+            if tools.connectedPeer == nil && frame.op != 1 {
+                peripheral.respond(to: first, withResult: .insufficientAuthorization)
+                requestToolsHello()
+                return
+            }
+            if frame.op == 1 {
+                resyncRequested = false
+                pendingTools.removeAll { $0.op == 126 }
+            }
+            peripheral.respond(to: first, withResult: .success)
+            tools.receive(frame, peer: first.central.identifier)
+            return
+        }
         for request in requests {
             let uuid = request.characteristic.uuid
             guard uuid == BLEConstants.healthControlCharacteristicUUID || uuid == BLEConstants.healthDataCharacteristicUUID else { continue }
@@ -409,6 +496,7 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
                     receivedHello = true
                 }
                 healthSyncManager.handleControlWrite(data)
+                watchHeartbeat.send(())
             } else if request.characteristic.uuid == BLEConstants.healthDataCharacteristicUUID,
                       let data = request.value {
                 logger.debug("Health data batch (\(data.count) bytes)")
@@ -446,6 +534,7 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
 
     func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
         drainHealthControl()
+        drainTools()
     }
 
     private func drainHealthControl() {
@@ -466,12 +555,20 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
         logger.info("Restoring peripheral manager state")
         if let services = dict[CBPeripheralManagerRestoredStateServicesKey] as? [CBMutableService],
            let service = services.first(where: { $0.uuid == BLEConstants.companionServiceUUID }) {
+            // Removal is legal only after the manager returns to poweredOn.
+            guard service.characteristics?.contains(where: { $0.uuid == BLEConstants.toolsUUID }) == true else {
+                restoredLegacyService = service
+                return
+            }
             companionService = service
             serviceAdded = true
             for case let char as CBMutableCharacteristic in service.characteristics ?? [] {
                 switch char.uuid {
                 case BLEConstants.connectionStatusUUID: statusCharacteristic = char
                 case BLEConstants.callStateCharacteristicUUID: callStateCharacteristic = char
+                case BLEConstants.toolsUUID:
+                    toolsCharacteristic = char
+                    toolsPeer = char.subscribedCentrals?.first
                 case BLEConstants.healthDataCharacteristicUUID: healthDataCharacteristic = char
                 case BLEConstants.healthControlCharacteristicUUID:
                     healthControlCharacteristic = char

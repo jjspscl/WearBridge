@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
@@ -43,6 +44,13 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
     private var startupReady by mutableStateOf(false)
+    private var launchSequence by mutableStateOf(0)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("open_tools", false)) launchSequence++
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -82,7 +90,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             AncsBridgeTheme {
                 if (startupReady) {
-                    MainScreen(viewModel, ::requestAdvertisePermissionAndPair)
+                    key(launchSequence) {
+                        MainScreen(viewModel, ::requestAdvertisePermissionAndPair, intent.getBooleanExtra("open_tools", false))
+                    }
                 } else {
                     StartupPermissionScreen {
                         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))

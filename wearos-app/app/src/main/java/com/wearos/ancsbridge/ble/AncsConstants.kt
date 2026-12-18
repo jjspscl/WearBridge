@@ -25,6 +25,7 @@ object AncsConstants {
 
     // Health Data Characteristic (watch writes record batches — see specs/health-ble-protocol.md)
     val HEALTH_DATA_CHARACTERISTIC_UUID: UUID = UUID.fromString("A0E3D5B6-4C6F-4E8A-9B2D-7F1E3A5C8D0B")
+    val TOOLS_UUID: UUID = UUID.fromString("A0E3D5B7-4C6F-4E8A-9B2D-7F1E3A5C8D0B")
 
     // Call state values (matches iOS BLEConstants)
     const val CALL_STATE_IDLE: Byte = 0x00

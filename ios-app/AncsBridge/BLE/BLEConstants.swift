@@ -20,6 +20,7 @@ enum BLEConstants {
 
     /// Characteristic: health data (watch writes TLV record batches)
     static let healthDataCharacteristicUUID = CBUUID(string: "A0E3D5B6-4C6F-4E8A-9B2D-7F1E3A5C8D0B")
+    static let toolsUUID = CBUUID(string: "A0E3D5B7-4C6F-4E8A-9B2D-7F1E3A5C8D0B")
 
     /// Call state values sent over BLE
     static let callStateIdle: UInt8 = 0x00

@@ -33,6 +33,29 @@ iPhone (iOS 26)                       Wear OS Watch
 └─────────────────────┘               └──────────────────────────┘
 ```
 
+## Companion tools
+
+The iPhone companion and watch app include optional companion tools. The wire contract is in [docs/companion-protocol.md](docs/companion-protocol.md). Status below reflects code in the repository; these features are not yet verified on physical devices.
+
+**Requirements and setup**
+
+- Wear OS 4+ (API 33+) watch with WearBridge installed from the same revision as the iPhone companion.
+- Open **Camera & tools** on the watch and **Tools** on the iPhone. Compare the decimal trust code shown on both devices. Confirm on the iPhone only if the codes match, then enable individual tools there.
+
+**Tools and limits**
+
+- **Camera:** open the preview on the iPhone and allow camera and add-only Photos access. Keep that screen open while shooting from the watch. A successful result means Photos saved the requested shots.
+- **Timer shortcuts:** 0, 3 and 10 second delays, plus a burst mode of 1 or 3 shots, triggered from the watch.
+- **Watch Tile and complication shortcuts:** one-tap access to the camera and ring tools from the watch face or Tile.
+- **Find either device:** start or stop a nearby alert from either device. Alerts stop after 30 seconds. A backgrounded iPhone uses a notification; Silent, Focus or notification settings may prevent sound.
+- **Session-only contacts:** up to 5 contacts can be selected for the current session only and are not matched against incoming notifications.
+- **Live Activity:** shown through the System tab, with links into Tools.
+- **Per-app alerts:** each app can be set to Allow, Silent or Block.
+- **Session history:** opt in to search up to 50 recent alerts in memory. Disconnecting clears history. Hide preview replaces the message body while keeping the sender visible.
+- **Dismissal:** clearing on iPhone removes the watch copy. Swiping on the watch is local. Use the labelled actions supplied by iOS to act on the phone when available.
+
+Health sync is unchanged by these tools. Apple Health compatibility remains as described in [Galaxy Watch4 and Apple Health](#galaxy-watch4-and-apple-health).
+
 ## Features
 
 - **Real-time notification mirroring** — messages, emails, calls, calendar alerts, and more
@@ -46,7 +69,7 @@ iPhone (iOS 26)                       Wear OS Watch
 - **Boot persistence** — service auto-starts on watch reboot
 - **Haptic feedback** — category-aware vibration patterns via direct Vibrator API (50ms for messages, double-tap for calls)
 - **No cloud dependency** — everything runs over local BLE
-- **iOS companion app** — single-screen status UI with auto-detection of connected watches, "How it Works" explainer, and iOS 26 icon theming
+- **iOS companion app** — System, Tools and Settings tabs with watch discovery and optional Live Activity
 
 ## Upstream notification testing
 
@@ -131,7 +154,7 @@ Use the watch's exact `adb devices` entry after `-s` if it differs. Disable wire
 
 ### iPhone companion
 
-Open `ios-app/AncsBridge.xcodeproj` in Xcode. Select a signing team, unique bundle ID and a physical iPhone running iOS 26+. Verify that provisioning includes HealthKit, then build and run. Keep local signing settings out of commits.
+Open `ios-app/AncsBridge.xcodeproj` in Xcode. Select the same signing team for AncsBridge and WatchStatus. Set a unique app bundle ID and use that ID with `.status` appended for the extension. Select a physical iPhone running iOS 26+. Verify that provisioning includes HealthKit, then build and run. Keep local signing settings out of commits.
 
 ## Setup
 
@@ -170,7 +193,10 @@ Unknown apps fall back to category-based icons (phone for calls, envelope for em
 - [x] **Quick Reply BLE Transport** — Decline-with-message text sent to the iOS companion over a custom BLE characteristic
 - [ ] **App Icon Support** — Expand to full-color Play Store PNGs as `largeIcon`
 - [ ] **Multi-Device Pairing** — Support switching between multiple Wear OS watches
-- [ ] **Health Data Bridge** — Validate real HealthKit saves, duplicate prevention, reconnects and battery usage on paired hardware
+- [x] **Companion Tools (implemented)** — Opt-in camera preview, timer and burst shortcuts, Tile and complication entry points, ring fallback, session-only contacts, Live Activity, per-app alerts, session history and local swipe actions. Code is in the repository; not yet verified on physical devices
+- [ ] **Companion Tools (device testing)** — Verify trust-code pairing, camera preview, timers, Tile/complications, ring behaviour under Silent and Focus, Live Activity and alert rules on Wear OS 4+ and iPhone hardware
+- [x] **Health Data Bridge (implemented)** — HealthKit writes, ACK tracking, retries and per-metric permissions are in code
+- [ ] **Health Data Bridge (device testing)** — Validate real HealthKit saves, duplicate prevention, reconnects and battery usage on paired hardware
 
 ## Contributing
 

@@ -13,8 +13,8 @@ android {
         applicationId = "com.wearos.ancsbridge"
         minSdk = 33 // Wear OS 4
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {
@@ -53,6 +53,9 @@ dependencies {
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
     // Wear OS
+    implementation("androidx.wear.tiles:tiles:1.5.0")
+    implementation("androidx.wear.protolayout:protolayout:1.3.0")
+    implementation("androidx.wear.watchface:watchface-complications-data-source:1.2.1")
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
     // Ongoing activity chip on the watch face for a call in progress
     implementation("androidx.wear:wear-ongoing:1.0.0")

@@ -143,6 +143,7 @@ class AncsService : Service() {
         advertiser = AncsAdvertiser(this)
         notificationManager = getSystemService(NotificationManager::class.java)
         vibrator = getSystemService(Vibrator::class.java)
+        NotificationSettingsStore.init(this)
 
         // Register bond state receiver
         registerReceiver(connectionManager.bondStateReceiver, BondStateReceiver.intentFilter)
@@ -203,6 +204,10 @@ class AncsService : Service() {
             connectionManager.connectionState.collectLatest { state ->
                 // Publish to shared flow so ViewModel can observe
                 _sharedConnectionState.value = state
+                // Notification history is session-only: drop it when the link goes down
+                if (state is ConnectionState.Disconnected || state is ConnectionState.Error) {
+                    NotificationSettingsStore.setHistoryEnabled(false)
+                }
 
                 val text = when (state) {
                     is ConnectionState.Idle -> "Idle"
@@ -289,7 +294,7 @@ class AncsService : Service() {
                 val replyText = intent.getStringExtra(EXTRA_QUICK_REPLY_TEXT) ?: return START_STICKY
                 val callerName = intent.getStringExtra("caller_name") ?: "Unknown"
                 val payload = "$callerName|$replyText"
-                Log.i(TAG, "Sending quick reply via BLE: $payload")
+                Log.i(TAG, "Sending quick reply via BLE")
                 connectionManager.writeQuickReply(payload)
             }
             ACTION_CLEAR_ALL -> {
@@ -321,6 +326,7 @@ class AncsService : Service() {
             unregisterReceiver(bluetoothStateReceiver)
         } catch (_: IllegalArgumentException) { }
         amsMediaSession.release()
+        NotificationSettingsStore.setHistoryEnabled(false)
         healthCollector.stop()
         healthConnectReader.stop()
         connectionManager.destroy()
@@ -560,7 +566,6 @@ class AncsService : Service() {
     private fun handleDataSourceEvent(data: ByteArray) {
         val notification = dataSourceAssembler.onDataReceived(data)
         if (notification != null) {
-            Log.i(TAG, "Notification complete: ${notification.title} - ${notification.message}")
             scope.launch {
                 postNotification(notification)
             }
@@ -607,13 +612,11 @@ class AncsService : Service() {
     private suspend fun postNotification(notification: AncsNotification) {
         val isPreExisting = notification.eventFlags and AncsConstants.EVENT_FLAG_PRE_EXISTING != 0
 
-        Log.d(TAG, "postNotification: uid=${notification.uid} cat=${notification.categoryId} " +
-            "flags=0x${notification.eventFlags.toString(16)} app=${notification.appIdentifier} " +
-            "title=${notification.title} preExisting=$isPreExisting")
-
         // Resolve app display name if not cached
         val appName = resolveAppName(notification.appIdentifier)
         val updatedNotification = notification.copy(appDisplayName = appName)
+        // Listed in settings even when blocked, so the user can unblock it
+        NotificationSettingsStore.noteApp(notification.appIdentifier, appName ?: notification.appIdentifier)
 
         // Detect incoming calls by category OR by message content
         // WhatsApp sends calls as cat=4 (Social) with "☎" or "Incoming" in message
@@ -632,7 +635,7 @@ class AncsService : Service() {
         )
 
         if (isIncomingCall) {
-            Log.i(TAG, "Showing incoming call screen for ${notification.title}")
+            Log.i(TAG, "Showing incoming call screen")
             showIncomingCall(updatedNotification)
             return
         }
@@ -650,6 +653,17 @@ class AncsService : Service() {
             return
         }
 
+        // Per-app Allow / Silent / Block. Calls were handled above and are never filtered here.
+        val decision = NotificationPolicy.decide(
+            mode = NotificationSettingsStore.modeFor(notification.appIdentifier),
+            ancsSilentFlag = NotificationPolicy.isAncsSilent(notification.eventFlags),
+            categoryId = notification.categoryId
+        )
+        if (!decision.display) {
+            Log.d(TAG, "Blocked by app setting uid=${notification.uid}")
+            return
+        }
+
         // Grace period and pre-existing checks are now done at the NS event level
         // (handleNotificationSourceEvent) so we never even fetch attributes for those.
 
@@ -661,7 +675,6 @@ class AncsService : Service() {
             AncsApplication.channelForCategory(notification.categoryId)
         }
         val iconResId = AppIconMapper.getIconResId(notification.appIdentifier, notification.categoryId)
-        Log.d(TAG, "Icon mapping: app='${notification.appIdentifier}' cat=${notification.categoryId} -> resId=$iconResId (default=${R.drawable.ic_notification_default})")
         val notifId = notificationIdForUid(notification.uid)
 
         val contentIntent = PendingIntent.getActivity(
@@ -672,7 +685,8 @@ class AncsService : Service() {
 
         // Layout: contentTitle = sender, contentText = message preview, subText = app name
         val senderName = notification.title.ifEmpty { notification.appDisplayName ?: notification.appIdentifier }
-        val messagePreview = notification.message.ifEmpty { notification.subtitle ?: "" }
+        val rawPreview = notification.message.ifEmpty { notification.subtitle ?: "" }
+        val messagePreview = NotificationPreview.body(NotificationSettingsStore.isPreviewHidden(), rawPreview)
         val notifTime = parseAncsDate(notification.date)
 
         val builder = NotificationCompat.Builder(this, channelId)
@@ -707,13 +721,6 @@ class AncsService : Service() {
                     .setConversationTitle(appName ?: notification.appIdentifier)
                     .addMessage(messagePreview, notifTime, person)
             )
-        } else if (notification.message.isNotEmpty()) {
-            builder.setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText(notification.message)
-                    .setBigContentTitle(senderName)
-                    .setSummaryText(appName)
-            )
         }
 
         // Add action buttons if available
@@ -735,9 +742,10 @@ class AncsService : Service() {
             builder.addAction(R.drawable.ic_close, notification.negativeActionLabel, negativeIntent)
         }
 
-        // Never call setNotificationSilent() — it suppresses the heads-up overlay
-        // on Wear OS. Let the channel handle sound/vibration. We handle vibration
-        // manually via the Vibrator API with cooldown, so no double-buzz.
+        // Default alerts come from the channel. setSilent() is used only when the user chose
+        // Silent for this app or the iPhone sent the ANCS silent flag; it also suppresses the
+        // heads-up overlay for that notification. Vibration is never driven by this path.
+        if (decision.silent) builder.setSilent(true)
 
         // Auto-cleanup: evict oldest notifications if approaching the system cap
         evictOldestIfNeeded()
@@ -750,6 +758,18 @@ class AncsService : Service() {
         // An update (MODIFIED) re-posts the same ID: keep one entry per notification.
         activeNotificationIds.remove(notifId)
         activeNotificationIds.addLast(notifId)
+
+        // Session-only history (opt-in). Stores the same redacted text that was shown.
+        if (decision.recordHistory) {
+            NotificationSettingsStore.recordShown(HistoryEntry(
+                uid = notification.uid,
+                appId = notification.appIdentifier,
+                appName = appName ?: notification.appIdentifier,
+                title = senderName,
+                body = messagePreview,
+                timeMs = notifTime
+            ))
+        }
     }
 
     /**
@@ -779,7 +799,7 @@ class AncsService : Service() {
                     setPackage(packageName)
                     putExtra(IncomingCallActivity.EXTRA_CALLER_NAME, callerName)
                 })
-                Log.i(TAG, "Updated caller name to '$callerName' for uid=${notification.uid}")
+                Log.i(TAG, "Updated caller display")
             }
             return
         }
@@ -804,7 +824,7 @@ class AncsService : Service() {
         }
         try {
             startActivity(callIntent)
-            Log.i(TAG, "Started IncomingCallActivity directly for '$callerName'")
+            Log.i(TAG, "Started IncomingCallActivity directly")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start IncomingCallActivity: ${e.message}")
         }
@@ -842,7 +862,7 @@ class AncsService : Service() {
             )
             .build()
         notificationManager.notify(NOTIFICATION_ID_CALL, callNotification)
-        Log.i(TAG, "Posted CallStyle notification for '$callerName'")
+        Log.i(TAG, "Posted CallStyle notification")
     }
 
 

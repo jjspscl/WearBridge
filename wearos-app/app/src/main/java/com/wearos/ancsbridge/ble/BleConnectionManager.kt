@@ -14,6 +14,8 @@ import android.util.Log
 import com.wearos.ancsbridge.ams.AmsClient
 import com.wearos.ancsbridge.ams.AmsConstants
 import com.wearos.ancsbridge.model.ConnectionState
+import com.wearos.ancsbridge.tools.ToolFrame
+import com.wearos.ancsbridge.tools.WatchTools
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +80,8 @@ class BleConnectionManager(private val context: Context) {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var toolsChannel: BluetoothGattCharacteristic? = null
+    private var toolsTimedOut = false
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
@@ -132,6 +136,8 @@ class BleConnectionManager(private val context: Context) {
         val characteristic: BluetoothGattCharacteristic,
         val payload: ByteArray,
         val attempts: Int,
+        val enqueuedAt: Long = android.os.SystemClock.elapsedRealtime(),
+        val toolsSession: Long = if (characteristic.uuid == AncsConstants.TOOLS_UUID) WatchTools.helloId else 0L,
         val onResult: (Boolean) -> Unit
     ) {
         val uuid: UUID get() = characteristic.uuid
@@ -266,6 +272,7 @@ class BleConnectionManager(private val context: Context) {
                     if (this@BleConnectionManager.gatt !== gatt) return@launch
                     readCompanionStatus()
                     subscribeToHealthControl()
+                    subscribeToTools()
                 }
                 return@GattCallback
             }
@@ -291,6 +298,7 @@ class BleConnectionManager(private val context: Context) {
             _dataSourceEvents.tryEmit(data)
         },
         onDescriptorWritten = { descriptor, status ->
+            if (toolsTimedOut && descriptor.characteristic.uuid == AncsConstants.TOOLS_UUID) return@GattCallback
             descriptorTimeout?.cancel()
             descriptorAttempts = 0
             isWritingDescriptor = false
@@ -299,6 +307,10 @@ class BleConnectionManager(private val context: Context) {
                 when (descriptor.characteristic.uuid) {
                     // Without these there is no ANCS session: start over.
                     AncsConstants.DATA_SOURCE_UUID, AncsConstants.NOTIFICATION_SOURCE_UUID -> gatt?.disconnect()
+                    AncsConstants.TOOLS_UUID -> {
+                        clearTools()
+                        processDescriptorWriteQueue()
+                    }
                     // Companion subscriptions are optional: carry on with the queue.
                     else -> processDescriptorWriteQueue()
                 }
@@ -307,6 +319,21 @@ class BleConnectionManager(private val context: Context) {
 
             val charUuid = descriptor.characteristic.uuid
             when (charUuid) {
+                AncsConstants.TOOLS_UUID -> {
+                    val channel = descriptor.characteristic
+                    if (toolsChannel == null) {
+                        toolsChannel = channel
+                        WatchTools.connected(context.applicationContext) { data ->
+                            val current = toolsChannel ?: return@connected
+                            val session = WatchTools.helloId
+                            scope.launch {
+                                if (toolsChannel === current && session == WatchTools.helloId) writeInteractive(current, data)
+                            }
+                        }
+                    } else {
+                        toolsChannel = channel // Rediscovery on the same connection.
+                    }
+                }
                 AncsConstants.HEALTH_CONTROL_CHARACTERISTIC_UUID -> {
                     Log.i(TAG, "Subscribed to health control — health sync can start")
                     startLinkWatchdog()
@@ -342,6 +369,7 @@ class BleConnectionManager(private val context: Context) {
                             ams.attach(g).forEach { subscribeToCharacteristic(it) }
                         }
                         subscribeToHealthControl()
+                        subscribeToTools()
                     }
                 }
                 AmsConstants.ENTITY_UPDATE_UUID -> ams.onEntityUpdateSubscribed()
@@ -370,7 +398,10 @@ class BleConnectionManager(private val context: Context) {
             _callStateEvents.tryEmit(data)
         },
         onOtherCharacteristicChanged = { uuid, data ->
-            ams.onCharacteristicChanged(uuid, data)
+            if (uuid == AncsConstants.TOOLS_UUID.toString().uppercase()) {
+                if (toolsChannel != null) ToolFrame.decode(data)?.let(WatchTools::receive)
+                true
+            } else ams.onCharacteristicChanged(uuid, data)
         },
         onHealthControlChanged = { data ->
             if (data.isNotEmpty() && data[0].toInt() == CMD_PONG_BYTE) pongSinceLastPing = true
@@ -579,10 +610,27 @@ class BleConnectionManager(private val context: Context) {
         }
     }
 
-    /**
-     * Subscribe to the call state characteristic from the iOS companion app.
-     * When enabled, the companion pushes real-time call state (ringing/active/ended).
-     */
+    private fun subscribeToTools() {
+        if (toolsTimedOut) return
+        val channel = gatt?.getService(AncsConstants.COMPANION_SERVICE_UUID)
+            ?.getCharacteristic(AncsConstants.TOOLS_UUID)
+        if (channel != null) subscribeToCharacteristic(channel) else clearTools()
+    }
+
+    private fun clearTools() {
+        if (toolsChannel != null) WatchTools.disconnected()
+        toolsChannel = null
+    }
+
+    // Quarantine B7 until a fresh GATT instance. A late B7 callback cannot
+    // complete another operation; Android still serializes submissions.
+    private fun disableTimedOutTools() {
+        toolsTimedOut = true
+        clearTools()
+        descriptorWriteQueue.removeAll { it.first.uuid == AncsConstants.TOOLS_UUID }
+        processDescriptorWriteQueue()
+    }
+
     fun subscribeToCallState() {
         val gatt = this.gatt ?: return
         val service = gatt.getService(AncsConstants.COMPANION_SERVICE_UUID) ?: run {
@@ -635,7 +683,7 @@ class BleConnectionManager(private val context: Context) {
                 onResult(false)
                 return@launch
             }
-            characteristicWriteQueue.add(QueuedWrite(char, payload, 0, onResult))
+            characteristicWriteQueue.add(QueuedWrite(char, payload, 0, onResult = onResult))
             processCharacteristicWriteQueue()
         }
     }
@@ -656,7 +704,15 @@ class BleConnectionManager(private val context: Context) {
             failAllQueuedWrites("no GATT connection")
             return
         }
-        val req = characteristicWriteQueue.poll() ?: return
+        var next = characteristicWriteQueue.poll() ?: return
+        // Never execute delayed shutter/ring actions after a congested GATT queue drains.
+        while (next.uuid == AncsConstants.TOOLS_UUID && (next.characteristic !== toolsChannel ||
+                next.toolsSession != WatchTools.helloId ||
+                android.os.SystemClock.elapsedRealtime() - next.enqueuedAt > 5_000)) {
+            next.onResult(false)
+            next = characteristicWriteQueue.poll() ?: return
+        }
+        val req = next
         currentWrite = req
         val accepted = gatt.writeCharacteristic(
             req.characteristic, req.payload, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
@@ -666,7 +722,13 @@ class BleConnectionManager(private val context: Context) {
             // UUID. Reset the link before retrying on a fresh GATT instance.
             writeTimeout = scope.launch {
                 delay(30_000)
-                if (currentWrite === req && this@BleConnectionManager.gatt === gatt) forceLinkReset()
+                if (currentWrite === req && this@BleConnectionManager.gatt === gatt) {
+                    if (req.uuid == AncsConstants.TOOLS_UUID) {
+                        currentWrite = null
+                        req.onResult(false)
+                        disableTimedOutTools()
+                    } else forceLinkReset()
+                }
             }
         } else {
             // Reads or subscriptions may still occupy the stack.
@@ -837,7 +899,13 @@ class BleConnectionManager(private val context: Context) {
         if (gatt.writeDescriptor(entry.second, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS) {
             descriptorTimeout = scope.launch {
                 delay(30_000)
-                if (isWritingDescriptor && this@BleConnectionManager.gatt === gatt) forceLinkReset()
+                if (isWritingDescriptor && this@BleConnectionManager.gatt === gatt) {
+                    if (entry.first.uuid == AncsConstants.TOOLS_UUID) {
+                        descriptorAttempts = 0
+                        isWritingDescriptor = false
+                        disableTimedOutTools()
+                    } else forceLinkReset()
+                }
             }
         } else if (++descriptorAttempts <= MAX_WRITE_ATTEMPTS) {
             // A discovery read may still be in progress. Rejection has no callback.
@@ -876,6 +944,8 @@ class BleConnectionManager(private val context: Context) {
     }
 
     private fun clearCharacteristics() {
+        toolsTimedOut = false
+        clearTools()
         notificationSourceChar = null
         controlPointChar = null
         dataSourceChar = null

@@ -15,6 +15,13 @@ struct StatusView: View {
                         .padding(.horizontal)
                         .padding(.top, 8)
 
+                    Button(viewModel.showingStatus ? "End Live Activity" : "Start Live Activity") {
+                        Task { await viewModel.toggleLiveStatus() }
+                    }.buttonStyle(.bordered)
+                    if let error = viewModel.liveStatusError {
+                        Text(error).font(.caption).foregroundStyle(.secondary)
+                    }
+
                     // Features Card — editorial style
                     VStack(alignment: .leading, spacing: 0) {
                         // Illustration
