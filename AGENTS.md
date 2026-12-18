@@ -2,6 +2,8 @@
 
 Use the fork's `main` as the integration baseline. Start new topic branches from updated `main`; respect the current working branch and preserve unrelated changes. Read `HANDOFF.md` before editing. Keep this public handoff sanitized and update it when verification changes.
 
+For roadmap, design, acceptance or OpenCode setup tasks, use the [project planning index](.opencode/docs/README.md) and read only the relevant guide.
+
 ## Coordination
 
 - Lead checks Git status and starts with `python3 scripts/check.py`. Fix compiler errors first.

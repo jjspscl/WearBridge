@@ -19,6 +19,7 @@
 
 # Local model and provider preferences
 /opencode.jsonc
+/.opencode/opencode.jsonc
 /.opencode/node_modules/
 
 # Gradle

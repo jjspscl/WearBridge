@@ -27,6 +27,8 @@ Use the fork's `main` as the integration baseline for new topic branches. Build 
 
 ## Next session
 
+See the [v2.0 handoff](.opencode/docs/wearbridge-v2-handoff.md) for proposed work and the [validation checklist](.opencode/docs/validation.md) for device checks. Record verified results under [Validation status](#validation-status).
+
 Test BLE subscriptions with media active, incoming notifications, screen lock, airplane mode and reconnect. Check a synthetic 12345 cm payload saves 123.45 m and a repeated batch creates no duplicate. Verify denied permissions cannot stall later allowed metrics, and that reinstalling the watch app cannot cause ID collisions. Test one watch at a time. Review peer binding and per-metric consent before wider use. Validate walking/running distance attribution against non-walking exercise and avoid overlap with imported workouts. Measure battery use on a stable watch before changing sampling cadence.
 
 ## Provenance and verification
