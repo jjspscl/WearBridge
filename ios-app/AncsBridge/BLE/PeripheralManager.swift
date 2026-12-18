@@ -34,9 +34,10 @@ class PeripheralManager: NSObject, ObservableObject {
     private var healthDataCharacteristic: CBMutableCharacteristic?
     private var serviceAdded = false
     private var scanTimer: Timer?
-    /// Health control notification that didn't fit the BLE buffer — retried
-    /// when the peripheral manager signals readiness.
-    private var pendingHealthControl: Data?
+    // CoreBluetooth delegates and the control channel run on the main queue.
+    private var healthPeer: CBCentral?
+    private var receivedHello = false
+    private var pendingHealthControl: [Data] = []
 
     /// Health bridge: decodes B6 batches, writes to HealthKit, acks via B5.
     let healthSyncManager = HealthSyncManager()
@@ -310,6 +311,7 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
 
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
         bluetoothState = peripheral.state
+        if peripheral.state != .poweredOn { clearHealthPeer() }
         logger.info("Peripheral Bluetooth state: \(peripheral.state.rawValue)")
 
         switch peripheral.state {
@@ -319,6 +321,7 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
                 startAdvertising()
             }
         case .poweredOff:
+            serviceAdded = false
             isAdvertising = false
             discoveredWatches = []
         default:
@@ -336,17 +339,25 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
-        logger.info("Central subscribed: \(central.identifier)")
-        if characteristic.uuid == BLEConstants.healthControlCharacteristicUUID {
+        if characteristic.uuid == BLEConstants.healthControlCharacteristicUUID, healthPeer == nil {
+            healthPeer = central
             isWatchSubscribed = true
         }
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
-        logger.info("Central unsubscribed: \(central.identifier)")
-        if characteristic.uuid == BLEConstants.healthControlCharacteristicUUID {
-            isWatchSubscribed = false
+        if characteristic.uuid == BLEConstants.healthControlCharacteristicUUID,
+           central.identifier == healthPeer?.identifier {
+            clearHealthPeer()
         }
+    }
+
+    private func clearHealthPeer() {
+        pendingHealthControl.removeAll()
+        healthPeer = nil
+        receivedHello = false
+        isWatchSubscribed = false
+        healthSyncManager.resetLink()
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveRead request: CBATTRequest) {
@@ -367,6 +378,24 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
     }
 
     func peripheralManager(_ peripheral: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
+        // Respond once for the entire ATT transaction. Validate before applying any writes.
+        guard let first = requests.first else { return }
+        for request in requests {
+            let uuid = request.characteristic.uuid
+            guard uuid == BLEConstants.healthControlCharacteristicUUID || uuid == BLEConstants.healthDataCharacteristicUUID else { continue }
+            guard request.central.identifier == healthPeer?.identifier else {
+                peripheral.respond(to: first, withResult: .insufficientAuthorization)
+                return
+            }
+            guard request.offset == 0, let data = request.value, !data.isEmpty else {
+                peripheral.respond(to: first, withResult: .invalidAttributeValueLength)
+                return
+            }
+            if uuid == BLEConstants.healthDataCharacteristicUUID && !receivedHello {
+                peripheral.respond(to: first, withResult: .unlikelyError)
+                return
+            }
+        }
         for request in requests {
             if request.characteristic.uuid == BLEConstants.quickReplyCharacteristicUUID,
                let data = request.value,
@@ -375,15 +404,18 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
                 handleQuickReply(payload)
             } else if request.characteristic.uuid == BLEConstants.healthControlCharacteristicUUID,
                       let data = request.value {
-                logger.debug("Health control write (\(data.count) bytes)")
+                if case .hello? = try? HealthControlCodec.decode(data) {
+                    pendingHealthControl.removeAll()
+                    receivedHello = true
+                }
                 healthSyncManager.handleControlWrite(data)
             } else if request.characteristic.uuid == BLEConstants.healthDataCharacteristicUUID,
                       let data = request.value {
                 logger.debug("Health data batch (\(data.count) bytes)")
                 healthSyncManager.handleDataWrite(data)
             }
-            peripheral.respond(to: request, withResult: .success)
         }
+        peripheral.respond(to: first, withResult: .success)
     }
 
     // MARK: - Health control channel
@@ -393,19 +425,34 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
     /// peripheralManagerIsReady(toUpdateSubscribers:).
     @discardableResult
     func sendHealthControl(_ data: Data) -> Bool {
-        guard let char = healthControlCharacteristic else { return false }
-        let sent = peripheralManager.updateValue(data, for: char, onSubscribedCentrals: nil)
-        if !sent {
-            pendingHealthControl = data
-            logger.info("Health control buffered — BLE buffer full")
+        guard let peer = healthPeer, receivedHello, healthControlCharacteristic != nil else { return false }
+        let limit = peer.maximumUpdateValueLength
+        let wasEmpty = pendingHealthControl.isEmpty
+        if data.count <= limit {
+            pendingHealthControl.append(data)
+        } else if case .ack(let ids)? = try? HealthControlCodec.decode(data), limit >= 10 {
+            let capacity = (limit - 2) / 8
+            for start in stride(from: 0, to: ids.count, by: capacity) {
+                let chunk = Array(ids[start...].prefix(capacity))
+                pendingHealthControl.append(HealthControlCodec.encode(.ack(recordIds: chunk)))
+            }
+        } else {
+            logger.warning("Control message exceeds negotiated notification length")
+            return false
         }
-        return sent
+        if wasEmpty { drainHealthControl() }
+        return true
     }
 
     func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {
-        if let data = pendingHealthControl {
-            pendingHealthControl = nil
-            _ = sendHealthControl(data)
+        drainHealthControl()
+    }
+
+    private func drainHealthControl() {
+        guard let peer = healthPeer, let char = healthControlCharacteristic else { return }
+        while let data = pendingHealthControl.first {
+            guard peripheralManager.updateValue(data, for: char, onSubscribedCentrals: [peer]) else { return }
+            pendingHealthControl.removeFirst()
         }
     }
 
@@ -417,8 +464,22 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
 
     func peripheralManager(_ peripheral: CBPeripheralManager, willRestoreState dict: [String: Any]) {
         logger.info("Restoring peripheral manager state")
-        if let services = dict[CBPeripheralManagerRestoredStateServicesKey] as? [CBMutableService] {
-            serviceAdded = !services.isEmpty
+        if let services = dict[CBPeripheralManagerRestoredStateServicesKey] as? [CBMutableService],
+           let service = services.first(where: { $0.uuid == BLEConstants.companionServiceUUID }) {
+            companionService = service
+            serviceAdded = true
+            for case let char as CBMutableCharacteristic in service.characteristics ?? [] {
+                switch char.uuid {
+                case BLEConstants.connectionStatusUUID: statusCharacteristic = char
+                case BLEConstants.callStateCharacteristicUUID: callStateCharacteristic = char
+                case BLEConstants.healthDataCharacteristicUUID: healthDataCharacteristic = char
+                case BLEConstants.healthControlCharacteristicUUID:
+                    healthControlCharacteristic = char
+                    healthPeer = char.subscribedCentrals?.first
+                    isWatchSubscribed = healthPeer != nil
+                default: break
+                }
+            }
         }
         if peripheral.isAdvertising {
             isAdvertising = true

@@ -97,7 +97,8 @@ class RemoteTriggerManager(
                 Log.w(TAG, "App list query failed: ${e.message}")
                 emptyList()
             }
-            val chunks = HealthTlv.appListChunks(apps)
+            val limit = (ble.negotiatedMtu - 3).coerceIn(20, HealthTlv.MAX_APP_LIST_CHUNK_BYTES)
+            val chunks = HealthTlv.appListChunks(apps, limit)
             Log.i(TAG, "APP_LIST: ${apps.size} launchable apps in ${chunks.size} chunk(s)")
             chunks.forEach { chunk ->
                 ble.enqueueWrite(AncsConstants.HEALTH_CONTROL_CHARACTERISTIC_UUID, chunk)

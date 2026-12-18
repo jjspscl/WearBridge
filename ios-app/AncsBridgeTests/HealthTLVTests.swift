@@ -1,4 +1,5 @@
 import XCTest
+import HealthKit
 @testable import AncsBridge
 
 /// Byte-level tests for the health bridge TLV codec. Bytes are constructed
@@ -33,6 +34,34 @@ final class HealthTLVTests: XCTestCase {
     }
 
     // MARK: - Record decoding
+
+    func testLargeAckIsSplitWithoutGaps() throws {
+        let ids = (1...101).map(Int64.init)
+        let messages = HealthControlCodec.encodeAcks(ids)
+        XCTAssertEqual(messages.count, 6)
+        var actual = [Int64]()
+        for data in messages {
+            guard case .ack(let chunk) = try HealthControlCodec.decode(data) else { return XCTFail() }
+            XCTAssertLessThanOrEqual(chunk.count, 20)
+            actual += chunk
+        }
+        XCTAssertEqual(actual, ids)
+    }
+
+    func testActivityFramingRejectsTruncationAndPadding() {
+        for tag: UInt8 in [9, 10] {
+            let data = batch(1) { w in
+                record(&w, type: tag, id: 7) { p in
+                    p.u32(3); p.u64(100); p.u64(200)
+                }
+            }
+            XCTAssertThrowsError(try HealthTLVDecoder.decodeBatch(data.dropLast()))
+            var padded = data + Data([0])
+            XCTAssertThrowsError(try HealthTLVDecoder.decodeBatch(padded))
+            padded[2] = 29
+            XCTAssertThrowsError(try HealthTLVDecoder.decodeBatch(padded))
+        }
+    }
 
     func testDecodeHeartRate() throws {
         let data = batch(1) { w in
@@ -93,6 +122,42 @@ final class HealthTLVTests: XCTestCase {
         XCTAssertEqual(count, 8_500)
         XCTAssertEqual(startMs, 100)
         XCTAssertEqual(endMs, 200)
+    }
+
+    /// Explicit bytes (not built via TestWriter) so the wire layout is pinned
+    /// independently. Paired with HealthTlvTest.floorsAndDistanceGoldenBytes
+    /// (Kotlin): both are 31 bytes, payload 28 B, LE.
+    func testFloorsAndDistanceGoldenBytesPairWithKotlin() throws {
+        let floors = Data([
+            0x09, 0x1C, 0x00,
+            0x07, 0, 0, 0, 0, 0, 0, 0,        // id 7
+            0x03, 0, 0, 0,                     // 3 flights (whole)
+            0x64, 0, 0, 0, 0, 0, 0, 0,        // start 100
+            0xC8, 0, 0, 0, 0, 0, 0, 0,        // end 200
+        ])
+        XCTAssertEqual(floors.count, 31)
+        let floorRecords = try HealthTLVDecoder.decodeBatch(Data([0x01]) + floors)
+        XCTAssertEqual(floorRecords.first?.recordId, 7)
+        guard case .floors(let fCount, let fStart, let fEnd) = try XCTUnwrap(floorRecords.first).payload else {
+            return XCTFail("expected floors")
+        }
+        XCTAssertEqual(fCount, 3)
+        XCTAssertEqual(fStart, 100)
+        XCTAssertEqual(fEnd, 200)
+
+        let distance = Data([
+            0x0A, 0x1C, 0x00,
+            0x07, 0, 0, 0, 0, 0, 0, 0,        // id 7
+            0x39, 0x30, 0x00, 0x00,            // 12345 cm
+            0x64, 0, 0, 0, 0, 0, 0, 0,
+            0xC8, 0, 0, 0, 0, 0, 0, 0,
+        ])
+        XCTAssertEqual(distance.count, 31)
+        let distanceRecords = try HealthTLVDecoder.decodeBatch(Data([0x01]) + distance)
+        guard case .distanceCm(let dCount, _, _) = try XCTUnwrap(distanceRecords.first).payload else {
+            return XCTFail("expected distanceCm")
+        }
+        XCTAssertEqual(dCount, 12_345)
     }
 
     func testDecodeSleep() throws {
@@ -438,7 +503,7 @@ final class HealthTLVTests: XCTestCase {
     }
 }
 
-/// Watermark persistence: load/advance/reload, monotonic guard, nonce isolation.
+/// Persisted ACK state keyed by installation nonce and record ID.
 final class AckedRecordsStoreTests: XCTestCase {
 
     private func tempDirectory() -> URL {
@@ -450,40 +515,426 @@ final class AckedRecordsStoreTests: XCTestCase {
         return url
     }
 
-    func testWatermarkStartsEmpty() {
+    func testNothingContainedInFreshStore() {
         let store = AckedRecordsStore(directory: tempDirectory())
-        XCTAssertNil(store.watermark(for: 1234))
+        XCTAssertFalse(store.contains(1234, for: 1))
     }
 
-    func testAdvanceAndPersistAcrossInstances() {
+    func testPersistenceFailureDoesNotAcknowledgeInMemory() throws {
+        let dir = tempDirectory()
+        try Data([1]).write(to: dir) // a file cannot contain the ACK state file
+        let store = AckedRecordsStore(directory: dir)
+        XCTAssertFalse(store.record([100, 102], for: 3))
+        XCTAssertFalse(store.contains(100, for: 3))
+    }
+
+    func testRecordedIdsPersistAcrossInstances() {
         let dir = tempDirectory()
         let store = AckedRecordsStore(directory: dir)
-        store.advanceWatermark(for: 1234, to: 500)
-        XCTAssertEqual(store.watermark(for: 1234), 500)
+        XCTAssertTrue(store.record([10, 11], for: 5))
+        XCTAssertTrue(store.contains(10, for: 5))
+        XCTAssertTrue(store.contains(11, for: 5))
 
         let reloaded = AckedRecordsStore(directory: dir)
-        XCTAssertEqual(reloaded.watermark(for: 1234), 500)
+        XCTAssertTrue(reloaded.contains(10, for: 5))
+        XCTAssertTrue(reloaded.contains(11, for: 5))
+        XCTAssertFalse(reloaded.contains(12, for: 5))
     }
 
-    func testMonotonicGuard() {
+    func testExactIdArrayMigrationPreservesGapsAndInstallScope() throws {
+        let dir = tempDirectory()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("health-saved-record-ids.json")
+        try Data(#"{"1":[100,102],"2":[101]}"#.utf8).write(to: url)
+        let store = AckedRecordsStore(directory: dir)
+        XCTAssertTrue(store.contains(102, for: 1))
+        XCTAssertFalse(store.contains(101, for: 1))
+        XCTAssertTrue(store.contains(101, for: 2))
+        let migrated = try JSONDecoder().decode([UInt32: IndexSet].self, from: Data(contentsOf: url))
+        XCTAssertEqual(migrated[1], IndexSet([100, 102]))
+        XCTAssertEqual(migrated[2], IndexSet([101]))
+    }
+
+    /// Replay: a batch re-sent after an ACK was lost must be detectable.
+    func testReplayedIdsAreDetected() {
         let store = AckedRecordsStore(directory: tempDirectory())
-        store.advanceWatermark(for: 7, to: 100)
-        store.advanceWatermark(for: 7, to: 40)  // must not regress
-        XCTAssertEqual(store.watermark(for: 7), 100)
+        XCTAssertTrue(store.record([1, 2, 3], for: 7))
+        XCTAssertTrue(store.contains(2, for: 7))
+        XCTAssertFalse(store.contains(4, for: 7))
     }
 
-    func testNonceIsolation() {
+    /// Ids are never inferred from a neighbouring id: only explicitly recorded
+    /// ids count as acked.
+    func testUnrecordedGapIsNotAcked() {
+        let store = AckedRecordsStore(directory: tempDirectory())
+        XCTAssertTrue(store.record([1, 3], for: 7))
+        XCTAssertFalse(store.contains(2, for: 7))
+    }
+
+    /// Reinstall: IDs restart at 1 under a new nonce, so they must not be
+    /// suppressed by the old install's records.
+    func testInstallNonceIsolation() {
         let dir = tempDirectory()
         let store = AckedRecordsStore(directory: dir)
-        store.advanceWatermark(for: 1, to: 900)
-        // A watch reinstall (fresh nonce) starts from scratch
-        XCTAssertNil(store.watermark(for: 2))
-        store.advanceWatermark(for: 2, to: 5)
-        XCTAssertEqual(store.watermark(for: 1), 900)
-        XCTAssertEqual(store.watermark(for: 2), 5)
+        XCTAssertTrue(store.record([1, 2], for: 1))
+        XCTAssertFalse(store.contains(1, for: 2))
+        XCTAssertTrue(store.record([1], for: 2))
 
         let reloaded = AckedRecordsStore(directory: dir)
-        XCTAssertEqual(reloaded.watermark(for: 1), 900)
-        XCTAssertEqual(reloaded.watermark(for: 2), 5)
+        XCTAssertTrue(reloaded.contains(1, for: 1))
+        XCTAssertTrue(reloaded.contains(2, for: 1))
+        XCTAssertTrue(reloaded.contains(1, for: 2))
+        XCTAssertFalse(reloaded.contains(2, for: 2))
+    }
+}
+
+/// Metadata and unit conversion contract for HealthKitWriter.
+final class HealthKitWriterMappingTests: XCTestCase {
+    func testRouteRetryReusesCommittedWorkout() async throws {
+        enum RouteError: Error { case interrupted, permissionRevoked }
+        var canCreate = true
+        var committed: Int?
+        var creations = 0
+        var attempts = 0
+        func attempt() async throws {
+            try await HealthKitWriter.commitWorkout(existing: { committed }, create: {
+                guard canCreate else { throw RouteError.permissionRevoked }
+                creations += 1
+                committed = 7
+                return 7
+            }, finishRoute: { workout in
+                XCTAssertEqual(workout, 7)
+                attempts += 1
+                if attempts == 1 { throw RouteError.interrupted }
+            })
+        }
+        do { try await attempt(); XCTFail("Route failure must leave workout unacknowledged") }
+        catch RouteError.interrupted { }
+        canCreate = false // HR or energy access revoked before retrying just the route
+        try await attempt()
+        XCTAssertEqual(creations, 1)
+        XCTAssertEqual(attempts, 2)
+    }
+
+    func testCentimetersConvertToMeters() {
+        XCTAssertEqual(HealthKitWriter.meters(fromCentimeters: 12_345), 123.45, accuracy: 1e-9)
+        XCTAssertEqual(HealthKitWriter.meters(fromCentimeters: 0), 0, accuracy: 1e-9)
+        XCTAssertEqual(HealthKitWriter.meters(fromCentimeters: 3), 0.03, accuracy: 1e-9)
+    }
+
+    func testSyncIdentifierDiffersAcrossInstallsForSameRecordId() {
+        let a = HealthKitWriter.metadata(for: 7, nonce: 0x0000_0001)[HKMetadataKeySyncIdentifier] as? String
+        let b = HealthKitWriter.metadata(for: 7, nonce: 0x0000_0002)[HKMetadataKeySyncIdentifier] as? String
+        XCTAssertNotNil(a)
+        XCTAssertNotNil(b)
+        XCTAssertNotEqual(a, b, "reinstall must not collide with previous install's IDs")
+    }
+
+    func testSyncIdentifierStableForSameInstallAndRecord() {
+        let a = HealthKitWriter.metadata(for: 7, nonce: 42)[HKMetadataKeySyncIdentifier] as? String
+        let b = HealthKitWriter.metadata(for: 7, nonce: 42)[HKMetadataKeySyncIdentifier] as? String
+        XCTAssertNotNil(a)
+        XCTAssertEqual(a, b, "a replayed record must map to the same identifier")
+    }
+
+    func testSyncVersionPresentAndStableOnReplay() {
+        let first = HealthKitWriter.metadata(for: 7, nonce: 42)[HKMetadataKeySyncVersion] as? NSNumber
+        let replay = HealthKitWriter.metadata(for: 7, nonce: 42)[HKMetadataKeySyncVersion] as? NSNumber
+        XCTAssertNotNil(first)
+        XCTAssertEqual(first, replay)
+    }
+
+    func testSuffixSeparatesCompanionSamplesFromSameRecord() {
+        let base = HealthKitWriter.metadata(for: 7, nonce: 42)[HKMetadataKeySyncIdentifier] as? String
+        let suffixed = HealthKitWriter.metadata(for: 7, nonce: 42, suffix: "-hr")[HKMetadataKeySyncIdentifier] as? String
+        XCTAssertNotEqual(base, suffixed)
+    }
+}
+
+/// All saves and authorization responses are synthetic.
+final class MockHealthKitWriter: HealthKitWriter {
+    var authorizationGranted = true
+    var denied: Set<HealthMetric> = []
+    /// Record IDs whose mocked save reports failure (other records succeed).
+    var failingRecordIds: Set<Int64> = []
+    var holdNextSave: ((@escaping (Bool) -> Void) -> Void)?
+    private(set) var saved: [(kind: String, recordId: Int64)] = []
+    private(set) var distanceCountsCm: [UInt32] = []
+    private(set) var floorCounts: [UInt32] = []
+    private(set) var workouts: [(recordId: Int64, hrSamples: Int)] = []
+
+    override func isAuthorized(_ metric: HealthMetric) -> Bool {
+        authorizationGranted && !denied.contains(metric)
+    }
+
+    override func requestAuthorization(_ completion: @escaping (Bool) -> Void) {
+        completion(authorizationGranted)
+    }
+
+    override func writeHeartRate(bpm: UInt16, startMs: Int64, recordId: Int64, nonce: UInt32,
+                                 completion: @escaping (Bool) -> Void) {
+        mockSave("hr", recordId, completion)
+    }
+
+    override func writeSteps(count: UInt32, startMs: Int64, endMs: Int64, recordId: Int64, nonce: UInt32,
+                             completion: @escaping (Bool) -> Void) {
+        mockSave("steps", recordId, completion)
+    }
+
+    override func writeFloors(count: UInt32, startMs: Int64, endMs: Int64, recordId: Int64, nonce: UInt32,
+                              completion: @escaping (Bool) -> Void) {
+        floorCounts.append(count)
+        mockSave("floors", recordId, completion)
+    }
+
+    override func writeDistanceCm(count: UInt32, startMs: Int64, endMs: Int64, recordId: Int64, nonce: UInt32,
+                                  completion: @escaping (Bool) -> Void) {
+        distanceCountsCm.append(count)
+        mockSave("distance", recordId, completion)
+    }
+
+    override func writeSleep(stage: UInt8, startMs: Int64, endMs: Int64, recordId: Int64, nonce: UInt32,
+                             completion: @escaping (Bool) -> Void) {
+        mockSave("sleep", recordId, completion)
+    }
+
+    override func writeWorkout(header: WorkoutHeader, hrSamples: [(timestampMs: Int64, bpm: UInt16)],
+                               gpsPoints: [GpsPoint], recordId: Int64, nonce: UInt32,
+                               completion: @escaping (Bool) -> Void) {
+        workouts.append((recordId, hrSamples.count))
+        mockSave("workout", recordId, completion)
+    }
+
+    private func mockSave(_ kind: String, _ recordId: Int64, _ completion: @escaping (Bool) -> Void) {
+        saved.append((kind, recordId))
+        if let hold = holdNextSave {
+            holdNextSave = nil
+            hold(completion)
+            return
+        }
+        completion(!failingRecordIds.contains(recordId))
+    }
+}
+
+/// HealthSyncManager end-to-end with a mocked HealthKit writer and a captured
+/// control channel. Covers ACK gating, replay, install separation, flights,
+/// distance, and workout completion.
+final class HealthSyncManagerMockedSaveTests: XCTestCase {
+
+    private final class CapturingChannel: HealthControlChannel {
+        var onAck: (() -> Void)?
+        private(set) var sent: [Data] = []
+        @discardableResult
+        func sendHealthControl(_ data: Data) -> Bool {
+            sent.append(data)
+            if case .ack? = try? HealthControlCodec.decode(data) { onAck?() }
+            return true
+        }
+        var ackBatches: [[Int64]] {
+            sent.compactMap { data in
+                if case .ack(let ids)? = try? HealthControlCodec.decode(data) { return ids }
+                return nil
+            }
+        }
+    }
+
+    private var writer: MockHealthKitWriter!
+    private var channel: CapturingChannel!
+    private var store: AckedRecordsStore!
+    private var manager: HealthSyncManager!
+
+    override func setUp() {
+        super.setUp()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sync-tests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        writer = MockHealthKitWriter()
+        channel = CapturingChannel()
+        store = AckedRecordsStore(directory: dir)
+        manager = HealthSyncManager(writer: writer, ackedStore: store)
+        manager.channel = channel
+    }
+
+    override func tearDown() {
+        manager = nil
+        store = nil
+        channel = nil
+        writer = nil
+        super.tearDown()
+    }
+
+    // MARK: Synthetic wire builders (independent of HealthTLVDecoder)
+
+    private func le(_ v: UInt64, _ n: Int) -> [UInt8] {
+        (0..<n).map { UInt8((v >> (8 * UInt64($0))) & 0xFF) }
+    }
+
+    private func record(_ type: UInt8, id: Int64, body: [UInt8]) -> [UInt8] {
+        let payload = le(UInt64(bitPattern: id), 8) + body
+        return [type] + le(UInt64(payload.count), 2) + payload
+    }
+
+    private func batch(_ records: [[UInt8]]) -> Data {
+        Data([UInt8(records.count)] + records.flatMap { $0 })
+    }
+
+    private func steps(id: Int64, count: UInt32, start: UInt64, end: UInt64) -> [UInt8] {
+        record(2, id: id, body: le(UInt64(count), 4) + le(start, 8) + le(end, 8))
+    }
+
+    private func floors(id: Int64, count: UInt32) -> [UInt8] {
+        record(9, id: id, body: le(UInt64(count), 4) + le(100, 8) + le(200, 8))
+    }
+
+    private func distance(id: Int64, cm: UInt32) -> [UInt8] {
+        record(10, id: id, body: le(UInt64(cm), 4) + le(100, 8) + le(200, 8))
+    }
+
+    private func workoutHeader(id: Int64, hrRecords: UInt16, gpsRecords: UInt16) -> [UInt8] {
+        var body: [UInt8] = [0]
+        body += le(1_000, 8) + le(1_900_000, 8) + le(30, 4)
+        body += [UInt8](repeating: 0, count: 10)
+        body += le(UInt64(hrRecords), 2) + le(UInt64(gpsRecords), 2)
+        return record(5, id: id, body: body)
+    }
+
+    private func hrStream(id: Int64, samples: [(UInt64, UInt64)]) -> [UInt8] {
+        var body: [UInt8] = [UInt8(samples.count)]
+        for (ts, bpm) in samples { body += le(ts, 8) + le(bpm, 2) }
+        return record(6, id: id, body: body)
+    }
+
+    private func hello(nonce: UInt32) {
+        manager.handleControlWrite(HealthControlCodec.encode(
+            .hello(installNonce: nonce, typeBitmap: 0xFF, cursorRecordId: 0)
+        ))
+    }
+
+    private func send(_ data: Data) {
+        let ack = expectation(description: "Persisted ACK")
+        channel.onAck = { ack.fulfill() }
+        manager.handleDataWrite(data)
+        wait(for: [ack], timeout: 3)
+        channel.onAck = nil
+    }
+
+    // MARK: Tests
+
+    func testAckOnlyAfterHealthKitSaves() {
+        hello(nonce: 1)
+        send(batch([
+            record(1, id: 1, body: le(72, 2) + le(1_000, 8)),
+            steps(id: 2, count: 500, start: 0, end: 10),
+        ]))
+        XCTAssertEqual(channel.ackBatches, [[1, 2]])
+        XCTAssertEqual(writer.saved.map(\.kind), ["hr", "steps"])
+        XCTAssertTrue(store.contains(2, for: 1))
+    }
+
+    func testFailedSaveLeavesRetryableGap() {
+        writer.failingRecordIds = [101]
+        hello(nonce: 1)
+        let payload = batch([floors(id: 100, count: 3), steps(id: 101, count: 50, start: 0, end: 10),
+                             distance(id: 102, cm: 12345)])
+        send(payload)
+        XCTAssertEqual(channel.ackBatches, [[100, 102]])
+        XCTAssertFalse(store.contains(101, for: 1))
+        writer.failingRecordIds = []
+        send(payload)
+        XCTAssertEqual(channel.ackBatches.last, [100, 101, 102])
+        XCTAssertEqual(writer.saved.map(\.recordId), [100, 101, 102, 101])
+    }
+
+    func testDeniedStepsDoNotBlockDistance() {
+        writer.denied = [.steps]
+        hello(nonce: 1)
+        send(batch([steps(id: 101, count: 50, start: 0, end: 10), distance(id: 102, cm: 12345)]))
+        XCTAssertEqual(writer.saved.map(\.recordId), [102])
+        XCTAssertEqual(channel.ackBatches, [[102]])
+    }
+
+    func testReplayedBatchIsReackedWithoutRewrite() {
+        hello(nonce: 9)
+        let payload = batch([steps(id: 1, count: 100, start: 0, end: 5), steps(id: 2, count: 200, start: 5, end: 9)])
+        send(payload)
+        send(payload)
+        XCTAssertEqual(channel.ackBatches, [[1, 2], [1, 2]])
+        XCTAssertEqual(writer.saved.count, 2, "replayed ids must not create duplicate HealthKit samples")
+    }
+
+    func testRepeatedIdsWithinOneBatchAreSavedOnce() {
+        hello(nonce: 42)
+        let metric = floors(id: 7, count: 3)
+        send(batch([metric, metric]))
+        XCTAssertEqual(writer.floorCounts, [3])
+        XCTAssertEqual(channel.ackBatches, [[7]])
+    }
+
+    func testReinstallNonceDoesNotSuppressReusedIds() {
+        hello(nonce: 1)
+        send(batch([steps(id: 1, count: 100, start: 0, end: 5)]))
+
+        hello(nonce: 2)
+        send(batch([steps(id: 1, count: 300, start: 0, end: 5)]))
+        XCTAssertEqual(writer.saved.map(\.recordId), [1, 1])
+    }
+
+    func testLateSaveCannotAcknowledgeNewSubscription() throws {
+        let started = expectation(description: "Original save started")
+        var release: ((Bool) -> Void)?
+        writer.holdNextSave = { completion in
+            release = completion
+            started.fulfill()
+        }
+        hello(nonce: 1)
+        manager.handleDataWrite(batch([floors(id: 7, count: 3)]))
+        wait(for: [started], timeout: 3)
+        XCTAssertTrue(channel.ackBatches.isEmpty)
+        manager.resetLink()
+        hello(nonce: 2)
+        try XCTUnwrap(release)(true)
+        send(batch([floors(id: 8, count: 1)]))
+        XCTAssertEqual(channel.ackBatches, [[8]])
+        XCTAssertTrue(store.contains(7, for: 1))
+        XCTAssertFalse(store.contains(7, for: 2))
+    }
+
+    func testFlightsStayWholeThroughWriter() {
+        hello(nonce: 1)
+        send(batch([floors(id: 4, count: 3)]))
+        XCTAssertEqual(writer.floorCounts, [3])
+        XCTAssertEqual(channel.ackBatches, [[4]])
+    }
+
+    func testDistanceCentimetersPassRawToWriter() {
+        hello(nonce: 1)
+        send(batch([distance(id: 7, cm: 12_345)]))
+        XCTAssertEqual(writer.distanceCountsCm, [12_345])
+    }
+
+    /// Declared HR records (2 chunks) gate completion: 3 + 1 samples arrive in
+    /// two chunks. Nothing is acked until the second chunk completes the set.
+    func testWorkoutWaitsForDeclaredHrChunksThenAcksAll() {
+        hello(nonce: 1)
+        manager.handleDataWrite(batch([workoutHeader(id: 1, hrRecords: 2, gpsRecords: 0)]))
+        manager.handleDataWrite(batch([hrStream(id: 2, samples: [(100, 120), (200, 121), (300, 122)])]))
+        manager.handleDataWrite(batch([hrStream(id: 2, samples: [(100, 120), (200, 121), (300, 122)])]))
+        // Battery ACK is a barrier for the preceding chunks.
+        send(batch([record(8, id: 99, body: [50] + le(400, 8))]))
+        XCTAssertEqual(channel.ackBatches, [[99]])
+        XCTAssertTrue(writer.workouts.isEmpty)
+
+        send(batch([hrStream(id: 3, samples: [(400, 123)])]))
+        XCTAssertEqual(channel.ackBatches, [[99], [1, 2, 3]])
+        XCTAssertEqual(writer.workouts.map(\.hrSamples), [4])
+    }
+
+    /// Header declaring zero stream records is already complete, so it must be
+    /// written and acked on arrival.
+    func testHeaderOnlyWorkoutWritesAndAcksImmediately() {
+        hello(nonce: 1)
+        send(batch([workoutHeader(id: 1, hrRecords: 0, gpsRecords: 0)]))
+        XCTAssertEqual(channel.ackBatches, [[1]])
+        XCTAssertEqual(writer.workouts.map(\.hrSamples), [0])
     }
 }

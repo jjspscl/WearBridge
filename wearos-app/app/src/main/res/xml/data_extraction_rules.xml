@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Room sequence and install nonce belong to exactly one installation. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="database" path="health_bridge.db" />
+        <exclude domain="sharedpref" path="health_bridge.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="database" path="health_bridge.db" />
+        <exclude domain="sharedpref" path="health_bridge.xml" />
+    </device-transfer>
+</data-extraction-rules>

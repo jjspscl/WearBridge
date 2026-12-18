@@ -98,5 +98,7 @@ dependencies {
 
     // Testing
     testImplementation("junit:junit:4.13.2")
+    // Android's org.json implementation for Room metadata round trips on the JVM.
+    testImplementation("com.vaadin.external.google:android-json:0.0.20131108.vaadin1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }

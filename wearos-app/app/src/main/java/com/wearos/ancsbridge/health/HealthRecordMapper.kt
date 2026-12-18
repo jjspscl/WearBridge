@@ -39,7 +39,7 @@ object HealthRecordMapper {
         }
         HealthTlv.TYPE_SLEEP_SUMMARY -> {
             val meta = JSONObject(entity.metaJson ?: "{}")
-            val stages = JSONArray(meta.optJSONArray("stages") ?: JSONArray())
+            val stages = meta.getJSONArray("stages")
             val minutes = (0 until stages.length()).map { i ->
                 val s = stages.getJSONObject(i)
                 HealthTlv.SleepStageMinutes(s.getInt("stage"), s.getLong("minutes"))
@@ -54,7 +54,8 @@ object HealthRecordMapper {
                 entity.startEpochMs,
                 entity.endEpochMs,
                 meta.optLong("active_min", 0L),
-                meta.optInt("calories_tenths", 0),
+                // Older queued headers used total calories (including resting energy).
+                meta.optInt("active_calories_tenths", 0),
                 meta.optLong("distance_m", 0L),
                 meta.optInt("avg_hr", 0),
                 meta.optInt("max_hr", 0),
@@ -64,7 +65,7 @@ object HealthRecordMapper {
         }
         HealthTlv.TYPE_WORKOUT_HR_STREAM -> {
             val meta = JSONObject(entity.metaJson ?: "{}")
-            val samples = JSONArray(meta.optJSONArray("samples") ?: JSONArray())
+            val samples = meta.getJSONArray("samples")
             HealthTlv.WorkoutHrStream(
                 entity.recordId,
                 (0 until samples.length()).map { i ->
@@ -75,7 +76,7 @@ object HealthRecordMapper {
         }
         HealthTlv.TYPE_WORKOUT_GPS -> {
             val meta = JSONObject(entity.metaJson ?: "{}")
-            val points = JSONArray(meta.optJSONArray("points") ?: JSONArray())
+            val points = meta.getJSONArray("points")
             HealthTlv.WorkoutGps(
                 entity.recordId,
                 (0 until points.length()).map { i ->
@@ -163,7 +164,7 @@ object HealthRecordMapper {
         metaJson = JSONObject()
             .put("activity", activity)
             .put("active_min", activeMinutes)
-            .put("calories_tenths", caloriesTenths)
+            .put("active_calories_tenths", caloriesTenths.coerceIn(0, 65535))
             .put("distance_m", distanceMeters)
             .put("avg_hr", avgHrBpm)
             .put("max_hr", maxHrBpm)

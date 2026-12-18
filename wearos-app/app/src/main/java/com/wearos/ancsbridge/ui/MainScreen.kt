@@ -41,6 +41,18 @@ import androidx.wear.compose.material3.Icon
 import com.wearos.ancsbridge.model.ConnectionState
 import com.wearos.ancsbridge.viewmodel.MainViewModel
 
+@Composable
+fun StartupPermissionScreen(openSettings: () -> Unit) {
+    ScalingLazyColumn(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        item { ListHeader { Text("WearBridge") } }
+        item {
+            Text("Allow Nearby devices and Notifications to connect to your iPhone.",
+                modifier = Modifier.padding(horizontal = 18.dp), textAlign = TextAlign.Center, fontSize = 13.sp)
+        }
+        item { Button(onClick = openSettings) { Text("App settings") } }
+    }
+}
+
 @SuppressLint("MissingPermission")
 @Composable
 fun MainScreen(viewModel: MainViewModel, onPairWithoutApp: () -> Unit) {
@@ -64,6 +76,7 @@ fun MainScreen(viewModel: MainViewModel, onPairWithoutApp: () -> Unit) {
 @Composable
 fun HomeScreen(viewModel: MainViewModel, onPairNewDevice: () -> Unit) {
     val connectionState by viewModel.connectionState.collectAsState()
+    val healthMtuBlocked by viewModel.healthMtuBlocked.collectAsState()
 
     ScalingLazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -103,6 +116,13 @@ fun HomeScreen(viewModel: MainViewModel, onPairNewDevice: () -> Unit) {
                                 color = Color(0xFF34D399)
                             )
                         }
+                    }
+                }
+
+                if (healthMtuBlocked) {
+                    item {
+                        Text("Some health records are waiting for a larger Bluetooth packet size. Reconnect to retry.",
+                            fontSize = 12.sp, color = Color(0xFFFBBF24), modifier = Modifier.padding(horizontal = 16.dp))
                     }
                 }
 

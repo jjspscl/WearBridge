@@ -412,6 +412,7 @@ object HealthTlv {
     fun decodeBatch(bytes: ByteArray): List<WireRecord> {
         val reader = ByteReader(bytes)
         val count = reader.u8()
+        if (count == 0) throw CodecException("empty batch")
         val records = mutableListOf<WireRecord>()
         repeat(count) {
             val type = reader.u8()

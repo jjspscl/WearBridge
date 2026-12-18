@@ -184,6 +184,7 @@ enum HealthTLVError: Error, Equatable {
     case truncatedHeader(at: Int)
     case truncatedPayload(type: UInt8, expected: Int, actual: Int)
     case countMismatch(declared: Int, decoded: Int)
+    case trailingBytes(Int)
     case unknownRecordType(UInt8)
     case badControlMessage
 }
@@ -301,6 +302,9 @@ enum HealthTLVDecoder {
         guard records.count == declaredCount else {
             throw HealthTLVError.countMismatch(declared: Int(declaredCount), decoded: records.count)
         }
+        guard reader.remaining == 0 else {
+            throw HealthTLVError.trailingBytes(reader.remaining)
+        }
         return records
     }
 
@@ -380,11 +384,28 @@ enum HealthTLVDecoder {
             let timestampMs = Int64(bitPattern: try r.readU64())
             parsed = .battery(percent: percent, timestampMs: timestampMs)
         }
+        guard r.remaining == 0 else {
+            throw HealthTLVError.trailingBytes(r.remaining)
+        }
         return HealthRecord(recordId: recordId, type: type, payload: parsed)
     }
 }
 
 // MARK: - Control encode/decode
+
+extension HealthControlCodec {
+    /// Record IDs per ACK notification. The protocol allows up to 63; 20 keeps
+    /// each notification comfortably inside a BLE notify payload.
+    static let maxAckIdsPerMessage = 20
+
+    /// Splits ACK IDs into one or more ACK messages of at most
+    /// `maxAckIdsPerMessage` IDs each. Empty input yields no messages.
+    static func encodeAcks(_ ids: [Int64]) -> [Data] {
+        stride(from: 0, to: ids.count, by: maxAckIdsPerMessage).map { start in
+            encode(.ack(recordIds: Array(ids[start..<min(start + maxAckIdsPerMessage, ids.count)])))
+        }
+    }
+}
 
 enum HealthControlCodec {
 
@@ -442,6 +463,12 @@ enum HealthControlCodec {
         guard let raw = try? r.readU8(), let command = HealthControlCommand(rawValue: raw) else {
             throw HealthTLVError.badControlMessage
         }
+        let result = try decodeBody(command, reader: &r)
+        guard r.remaining == 0 else { throw HealthTLVError.badControlMessage }
+        return result
+    }
+
+    private static func decodeBody(_ command: HealthControlCommand, reader r: inout ByteReader) throws -> HealthControlMessage {
         switch command {
         case .hello:
             let nonce = try r.readU32()
@@ -502,6 +529,5 @@ enum HealthControlCodec {
             }
             return .appList(chunkIndex: chunkIndex, isFinal: finalRaw == 1, entries: entries)
         }
-        if r.remaining != 0 { throw HealthTLVError.badControlMessage }
     }
 }

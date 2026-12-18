@@ -1,6 +1,8 @@
 package com.wearos.ancsbridge.viewmodel
 
 import android.annotation.SuppressLint
+import android.Manifest
+import android.content.pm.PackageManager
 import android.app.Application
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanResult
@@ -43,6 +45,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // Observe the service's shared connection state directly
     val connectionState: StateFlow<ConnectionState> = AncsService.sharedConnectionState
+    val healthMtuBlocked = AncsService.healthMtuBlocked
 
     private val _scanStatus = MutableStateFlow("")
     val scanStatus: StateFlow<String> = _scanStatus.asStateFlow()
@@ -201,6 +204,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun hasBondedIPhone(): Boolean {
         val context = getApplication<Application>()
+        if (context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return false
         if (BleConnectionManager.savedIPhone(context) != null) return true
         val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
         val adapter = manager.adapter ?: return false

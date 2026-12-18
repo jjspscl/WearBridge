@@ -327,4 +327,73 @@ class HealthTlvTest {
     fun rejectsUnknownControlCommand() {
         assertThrows(HealthTlv.CodecException::class.java) { HealthTlv.decodeControl(byteArrayOf(0x7F)) }
     }
+
+    // ---- Flights / distance fixtures (paired with HealthTlvTest in iOS) -------
+
+    @Test
+    fun floorsAndDistanceGoldenBytes() {
+        // 31 bytes each: type + u16 len 28 + payload 28 (id u64, count u32, start u64, end u64).
+        val floors = HealthTlv.encodeRecord(HealthTlv.Floors(7L, 3L, 100L, 200L))
+        val expectedFloors = byteArrayOf(9) + le16(28) + le64(7) + le32(3) + le64(100) + le64(200)
+        assertArrayEquals(expectedFloors, floors)
+        assertEquals(31, floors.size)
+
+        // 12345 cm stays raw on Android; iOS converts to 123.45 m.
+        val distance = HealthTlv.encodeRecord(HealthTlv.DistanceCm(7L, 12_345L, 100L, 200L))
+        val expectedDistance = byteArrayOf(10) + le16(28) + le64(7) + le32(12_345) + le64(100) + le64(200)
+        assertArrayEquals(expectedDistance, distance)
+        assertEquals(31, distance.size)
+        assertEquals(
+            HealthTlv.DistanceCm(7L, 12_345L, 100L, 200L),
+            HealthTlv.decodeBatch(byteArrayOf(1) + distance).single()
+        )
+    }
+
+    @Test
+    fun rejectsTruncatedFloorsAndDistance() {
+        val floors = HealthTlv.encodeRecord(HealthTlv.Floors(7L, 3L, 100L, 200L))
+        val distance = HealthTlv.encodeRecord(HealthTlv.DistanceCm(7L, 12_345L, 100L, 200L))
+        for (bytes in listOf(floors, distance)) {
+            // Cut inside the 28-byte payload, and cut just the header.
+            assertThrows(HealthTlv.CodecException::class.java) {
+                HealthTlv.decodeBatch(byteArrayOf(1) + bytes.copyOf(bytes.size - 1))
+            }
+            assertThrows(HealthTlv.CodecException::class.java) {
+                HealthTlv.decodeBatch(byteArrayOf(1) + bytes.copyOf(2))
+            }
+        }
+    }
+
+    // ---- Workout counts ----------------------------------------------------------
+
+    @Test
+    fun workoutHeaderDeclaresTwoHrChunksWithThreeAndOneSamples() {
+        val header = HealthTlv.WorkoutHeader(
+            recordId = 20L, activity = HealthTlv.ACTIVITY_RUNNING,
+            startEpochMs = 0L, endEpochMs = 1_000L,
+            activeMinutes = 1L, caloriesTenths = 0, distanceMeters = 0L,
+            avgHrBpm = 0, maxHrBpm = 0, hrRecordCount = 2, gpsRecordCount = 0
+        )
+        val chunkA = HealthTlv.WorkoutHrStream(
+            21L, listOf(HealthTlv.HrSample(100L, 120), HealthTlv.HrSample(200L, 121), HealthTlv.HrSample(300L, 122))
+        )
+        val chunkB = HealthTlv.WorkoutHrStream(22L, listOf(HealthTlv.HrSample(400L, 123)))
+        val decoded = HealthTlv.decodeBatch(HealthTlv.buildBatches(listOf(header, chunkA, chunkB), maxBatchBytes = 4096).single())
+        assertEquals(listOf(header, chunkA, chunkB), decoded)
+        assertEquals(2, (decoded[0] as HealthTlv.WorkoutHeader).hrRecordCount)
+        assertEquals(listOf(3, 1), decoded.drop(1).map { (it as HealthTlv.WorkoutHrStream).samples.size })
+    }
+
+    @Test
+    fun headerOnlyWorkoutDeclaresZeroStreamRecords() {
+        val header = HealthTlv.WorkoutHeader(
+            recordId = 30L, activity = HealthTlv.ACTIVITY_WALKING,
+            startEpochMs = 0L, endEpochMs = 1_000L,
+            activeMinutes = 5L, caloriesTenths = 0, distanceMeters = 0L,
+            avgHrBpm = 0, maxHrBpm = 0, hrRecordCount = 0, gpsRecordCount = 0
+        )
+        val decoded = HealthTlv.decodeBatch(HealthTlv.buildBatches(listOf(header), maxBatchBytes = 4096).single())
+        assertEquals(listOf(header), decoded)
+        assertEquals(0, (decoded.single() as HealthTlv.WorkoutHeader).hrRecordCount)
+    }
 }

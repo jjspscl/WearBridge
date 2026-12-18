@@ -14,6 +14,7 @@ import android.util.Log
  */
 @SuppressLint("MissingPermission")
 class GattCallback(
+    private val isCurrent: (BluetoothGatt) -> Boolean,
     private val onConnected: (BluetoothGatt) -> Unit,
     private val onDisconnected: (BluetoothGatt, Int) -> Unit,
     private val onServicesDiscoveredCallback: (BluetoothGatt, Int) -> Unit,
@@ -34,6 +35,7 @@ class GattCallback(
     }
 
     override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+        if (!isCurrent(gatt)) return
         Log.d(TAG, "Connection state changed: status=$status newState=$newState")
         when (newState) {
             BluetoothProfile.STATE_CONNECTED -> {
@@ -48,6 +50,7 @@ class GattCallback(
     }
 
     override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+        if (!isCurrent(gatt)) return
         Log.d(TAG, "Services discovered: status=$status count=${gatt.services.size}")
         if (status == BluetoothGatt.GATT_SUCCESS) {
             gatt.services.forEach { service ->
@@ -62,6 +65,7 @@ class GattCallback(
         gatt: BluetoothGatt,
         characteristic: BluetoothGattCharacteristic
     ) {
+        if (!isCurrent(gatt)) return
         val data = characteristic.value ?: return
         routeCharacteristicData(characteristic.uuid.toString().uppercase(), data)
     }
@@ -71,7 +75,7 @@ class GattCallback(
         characteristic: BluetoothGattCharacteristic,
         value: ByteArray
     ) {
-        routeCharacteristicData(characteristic.uuid.toString().uppercase(), value)
+        if (isCurrent(gatt)) routeCharacteristicData(characteristic.uuid.toString().uppercase(), value)
     }
 
     private fun routeCharacteristicData(uuid: String, data: ByteArray) {
@@ -105,6 +109,7 @@ class GattCallback(
         descriptor: BluetoothGattDescriptor,
         status: Int
     ) {
+        if (!isCurrent(gatt)) return
         Log.d(TAG, "Descriptor written: ${descriptor.characteristic.uuid} status=$status")
         onDescriptorWritten(descriptor, status)
     }
@@ -115,6 +120,7 @@ class GattCallback(
         characteristic: BluetoothGattCharacteristic,
         status: Int
     ) {
+        if (!isCurrent(gatt)) return
         Log.d(TAG, "Characteristic written: ${characteristic.uuid} status=$status")
         onCharacteristicWritten(characteristic, status)
     }
@@ -125,7 +131,7 @@ class GattCallback(
         characteristic: BluetoothGattCharacteristic,
         status: Int
     ) {
-        if (status == BluetoothGatt.GATT_SUCCESS) {
+        if (isCurrent(gatt) && status == BluetoothGatt.GATT_SUCCESS) {
             val value = characteristic.value ?: return
             Log.d(TAG, "Characteristic read: ${characteristic.uuid} (${value.size} bytes)")
             onCharacteristicReadCallback?.invoke(characteristic, value)
@@ -133,6 +139,7 @@ class GattCallback(
     }
 
     override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+        if (!isCurrent(gatt)) return
         Log.d(TAG, "MTU changed: mtu=$mtu status=$status")
         onMtuChanged(mtu, status)
     }

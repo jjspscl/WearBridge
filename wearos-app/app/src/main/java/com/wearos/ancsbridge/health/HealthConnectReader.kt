@@ -3,37 +3,109 @@ package com.wearos.ancsbridge.health
 import android.content.Context
 import android.util.Log
 import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.ActiveCaloriesBurnedRecord
 import androidx.health.connect.client.records.DistanceRecord
 import androidx.health.connect.client.records.ExerciseRouteResult
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
+import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.SleepSessionRecord
-import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
-import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.metadata.DataOrigin
+import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
 
 /**
- * Reads sleep sessions and workouts from on-watch Health Connect (present on
- * Wear OS 5+; OHealth and the system fitness apps publish there) and turns them
- * into health_records for the BLE bridge.
+ * Maps an AndroidX Health Connect sleep stage (SleepSessionRecord.STAGE_TYPE_*)
+ * to a HealthTlv.SLEEP_* value. null = skip the stage.
  *
- * Sleep and workouts are NOT available via passive Health Services (no such
- * data types in health-services-client 1.1.0) — this reader is their only source.
+ * Generic SLEEPING and UNKNOWN carry no stage detail, so they are skipped
+ * rather than coerced to LIGHT (that would invent light-sleep minutes).
+ */
+internal fun mapSleepStage(hcStage: Int): Int? = when (hcStage) {
+    SleepSessionRecord.STAGE_TYPE_AWAKE,
+    SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED,
+    SleepSessionRecord.STAGE_TYPE_OUT_OF_BED -> HealthTlv.SLEEP_AWAKE
+    SleepSessionRecord.STAGE_TYPE_LIGHT -> HealthTlv.SLEEP_LIGHT
+    SleepSessionRecord.STAGE_TYPE_DEEP -> HealthTlv.SLEEP_DEEP
+    SleepSessionRecord.STAGE_TYPE_REM -> HealthTlv.SLEEP_REM
+    else -> null
+}
+
+/**
+ * Shared per-session import loop for sleep and workouts.
  *
- * Polls every 30 min over a rolling 7-day window; SeenHcDao dedupes re-reads
- * by Health Connect record id. Workouts are emitted as WORKOUT_HEADER followed
- * by WORKOUT_HR_STREAM / WORKOUT_GPS chunk records, with the header carrying
- * the chunk counts (specs/health-ble-protocol.md completion detection).
+ * For each session not already in [seen]:
+ *  - [build] failure: skipped, ID not marked seen (retried next poll).
+ *  - empty build result: skipped, ID not marked seen.
+ *  - [commit] failure: skipped, ID not marked seen. Earlier successes stay committed.
+ *  - success: ID added to [seen], [signal] called once for this commit.
  *
- * Health Connect read permissions (READ_SLEEP, READ_EXERCISE, READ_HEART_RATE,
- * READ_DISTANCE, READ_TOTAL_CALORIES_BURNED) are requested in MainActivity.
+ * CancellationException is always rethrown. Returns the number of records committed.
+ */
+internal suspend fun <T> importSessions(
+    sessions: List<T>,
+    idOf: (T) -> String,
+    seen: MutableSet<String>,
+    build: suspend (T) -> List<HealthRecordEntity>,
+    commit: suspend (List<HealthRecordEntity>, String) -> Unit,
+    signal: () -> Unit
+): Int {
+    var imported = 0
+    for (session in sessions) {
+        currentCoroutineContext().ensureActive()
+        val id = idOf(session)
+        if (id in seen) continue
+        val entities = try {
+            build(session)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("HealthConnectReader", "Session build failed, retrying next poll: ${e.javaClass.simpleName}")
+            continue
+        }
+        if (entities.isEmpty()) continue
+        try {
+            commit(entities, id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("HealthConnectReader", "Session commit failed, retrying next poll: ${e.javaClass.simpleName}")
+            continue
+        }
+        seen += id
+        imported += entities.size
+        signal()
+    }
+    return imported
+}
+
+/**
+ * Reads sleep sessions and workouts if a Health Connect provider is available
+ * and turns them into health_records for the BLE bridge.
+ *
+ * Failure model:
+ *  - Each metric (sleep, exercise) is isolated. A failed read skips only that metric.
+ *  - Each session is isolated via [importSessions]. A failed build or commit
+ *    skips that session only and is retried next poll.
+ *  - Optional inputs are omitted only when their grant was absent at poll start.
+ *    That omission is intentional, so the session is marked seen.
+ *  - Each session commits its records and seen id in one transaction via
+ *    HealthDao.importAtomic.
+ *  - CancellationException is always rethrown.
+ *
+ * Pagination follows pageToken for sleep and exercise sessions and for each
+ * workout's heart-rate input. HR reads are scoped to the session's data origin.
  */
 class HealthConnectReader(
     private val context: Context,
@@ -47,51 +119,44 @@ class HealthConnectReader(
         private const val TAG = "HealthConnectReader"
         private const val POLL_INTERVAL_MS = 30 * 60 * 1000L
         private const val WINDOW_DAYS = 7L
-        // Chunk caps so one record fits a 509 B batch:
-        // record = 3 B TLV header + payload; payload = 9 B (u64 id + u8 count) + per-item bytes
-        private const val HR_SAMPLES_PER_CHUNK = 40   // 3 + 9 + 10n ≤ 509 → n ≤ 49; 40 is safe
-        private const val GPS_POINTS_PER_CHUNK = 24   // 3 + 9 + 20n ≤ 509 → n ≤ 24
 
-        // Health Connect SleepSessionRecord.Stage stage ints (StageTypes is
-        // @RestrictTo so the constants aren't public API — values per docs):
-        // 0 UNKNOWN, 1 AWAKE, 2 AWAKE_IN_BED, 3 SLEEPING, 4 OUT_OF_BED,
-        // 5 LIGHT, 6 DEEP, 7 REM. TODO(T7): verify on hardware.
-        private const val HC_STAGE_UNKNOWN = 0
-        private const val HC_STAGE_AWAKE = 1
-        private const val HC_STAGE_AWAKE_IN_BED = 2
-        private const val HC_STAGE_SLEEPING = 3
-        private const val HC_STAGE_OUT_OF_BED = 4
-        private const val HC_STAGE_LIGHT = 5
-        private const val HC_STAGE_DEEP = 6
-        private const val HC_STAGE_REM = 7
+        /** Upper bound on pages per read, so a misbehaving provider cannot loop forever. */
+        private const val MAX_PAGES = 500
 
-        /** Platform permission string (ExerciseRoute is not a Record, so HealthPermission
-         *  has no getReadPermission overload for it; the manifest declares the same string). */
-        private const val READ_EXERCISE_ROUTE_PERMISSION =
-            "android.permission.health.READ_EXERCISE_ROUTE"
+        // Include the batch count, TLV framing, record ID and sample count.
+        private const val RECORD_BUDGET_BYTES = 182
+        private const val CHUNK_OVERHEAD_BYTES = 1 + 3 + 9
+        private const val HR_SAMPLE_BYTES = 10
+        private const val GPS_POINT_BYTES = 20
+        private const val HR_SAMPLES_PER_CHUNK = (RECORD_BUDGET_BYTES - CHUNK_OVERHEAD_BYTES) / HR_SAMPLE_BYTES
+        private const val GPS_POINTS_PER_CHUNK = (RECORD_BUDGET_BYTES - CHUNK_OVERHEAD_BYTES) / GPS_POINT_BYTES
     }
+
+    /** Per-poll snapshot of which optional workout inputs were granted at poll start. */
+    private data class WorkoutGrants(
+        val heartRate: Boolean,
+        val distance: Boolean,
+        val activeCalories: Boolean
+    )
 
     private var pollJob: Job? = null
     private var client: HealthConnectClient? = null
 
-    private val requiredPermissions = setOf(
-        HealthPermission.getReadPermission(SleepSessionRecord::class),
-        HealthPermission.getReadPermission(ExerciseSessionRecord::class),
-        // ExerciseRoute is not a Record (no getReadPermission overload) — use the
-        // platform permission string the manifest already declares.
-        READ_EXERCISE_ROUTE_PERMISSION,
-        HealthPermission.getReadPermission(HeartRateRecord::class),
-        HealthPermission.getReadPermission(DistanceRecord::class),
-        HealthPermission.getReadPermission(TotalCaloriesBurnedRecord::class)
-    )
+    private val sleepPermission = HealthPermission.getReadPermission(SleepSessionRecord::class)
+    private val exercisePermission = HealthPermission.getReadPermission(ExerciseSessionRecord::class)
+    private val heartRatePermission = HealthPermission.getReadPermission(HeartRateRecord::class)
+    private val distancePermission = HealthPermission.getReadPermission(DistanceRecord::class)
+    private val activeCaloriesPermission = HealthPermission.getReadPermission(ActiveCaloriesBurnedRecord::class)
 
     fun start() {
         pollJob = scope.launch {
             while (isActive) {
                 try {
                     pollOnce()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Health Connect poll failed: ${e.message}")
+                    Log.w(TAG, "Health Connect poll failed: ${e.javaClass.simpleName}")
                 }
                 delay(POLL_INTERVAL_MS)
             }
@@ -104,117 +169,181 @@ class HealthConnectReader(
     }
 
     private suspend fun pollOnce() {
-        // sdkStatus is internal-API in connect-client 1.1.0 (Kotlin refuses it);
-        // getOrCreate throws when the provider is unavailable, which runCatching turns
-        // into a null client — same effect, supported surface only.
+        // getOrCreate throws when the provider is unavailable; runCatching turns
+        // that into a null client (supported API surface only).
         val hc = client ?: runCatching { HealthConnectClient.getOrCreate(context) }
             .getOrNull()?.also { client = it }
         if (hc == null) {
             Log.i(TAG, "Health Connect unavailable on this device — sleep/workouts not collected")
             return
         }
-        if (!hc.permissionController.getGrantedPermissions().containsAll(requiredPermissions)) {
-            Log.i(TAG, "Health Connect permissions not granted — sleep/workouts not collected")
+
+        val granted = hc.permissionController.getGrantedPermissions()
+        val readSleep = sleepPermission in granted
+        val readWorkouts = exercisePermission in granted
+        if (!readSleep && !readWorkouts) {
+            Log.i(TAG, "Health Connect sleep/exercise permissions not granted — nothing to collect")
             return
         }
 
-        val windowStart = Instant.now().minusSeconds(WINDOW_DAYS * 24 * 3600)
-        val filter = TimeRangeFilter.between(windowStart, Instant.now())
-        val seen = seenDao.allIds().toMutableSet()
-        val newEntities = mutableListOf<HealthRecordEntity>()
-        val newSeenIds = mutableListOf<SeenHcRecord>()
+        val now = Instant.now()
+        val filter = TimeRangeFilter.between(now.minusSeconds(WINDOW_DAYS * 24 * 3600), now)
+        val seen = seenDao.allIds().toHashSet()
+        val grants = WorkoutGrants(
+            heartRate = heartRatePermission in granted,
+            distance = distancePermission in granted,
+            activeCalories = activeCaloriesPermission in granted
+        )
 
-        // ---- Sleep ----------------------------------------------------------
-        val sleepRecords = hc.readRecords(ReadRecordsRequest<SleepSessionRecord>(filter)).records
-        for (session in sleepRecords) {
-            if (session.metadata.id in seen) continue
-            val stages = session.stages.mapNotNull { stage ->
-                mapSleepStage(stage.stage)?.let { mapped ->
-                    HealthTlv.SleepStage(
-                        recordId = 0, // Room assigns; ids only matter for wire records built later
-                        stage = mapped,
-                        startEpochMs = stage.startTime.toEpochMilli(),
-                        endEpochMs = stage.endTime.toEpochMilli()
-                    )
-                }
-            }
-            stages.forEach { newEntities += HealthRecordMapper.sleepStage(it.stage, it.startEpochMs, it.endEpochMs) }
-            newEntities += HealthRecordMapper.sleepSummary(
-                session.startTime.toEpochMilli(),
-                session.endTime.toEpochMilli(),
-                stages.groupBy({ it.stage }).map { (stage, list) ->
-                    HealthTlv.SleepStageMinutes(
-                        stage,
-                        list.sumOf { (it.endEpochMs - it.startEpochMs) / 60_000L }
-                    )
-                }
+        // Isolated: a revoked or failing sleep read does not stop exercise import.
+        if (readSleep) runIsolated("sleep") { importSleep(hc, filter, seen) }
+        if (readWorkouts) runIsolated("exercise") { importWorkouts(hc, filter, seen, grants) }
+    }
+
+    /** Runs one metric's import and returns the number of records committed. */
+    private suspend fun runIsolated(label: String, block: suspend () -> Int): Int {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "$label read incomplete, retrying next poll: ${e.javaClass.simpleName}")
+            0
+        }
+    }
+
+    private suspend fun importSleep(hc: HealthConnectClient, filter: TimeRangeFilter, seen: MutableSet<String>): Int {
+        val sessions = readAll<SleepSessionRecord>(hc, filter, emptySet())
+        return importSessions(
+            sessions = sessions,
+            idOf = { it.metadata.id },
+            seen = seen,
+            build = { sleepEntities(it) },
+            commit = { entities, id -> dao.importAtomic(entities, SeenHcRecord(id)) },
+            signal = onRecordsAvailable
+        )
+    }
+
+    private suspend fun importWorkouts(
+        hc: HealthConnectClient,
+        filter: TimeRangeFilter,
+        seen: MutableSet<String>,
+        grants: WorkoutGrants
+    ): Int {
+        val sessions = readAll<ExerciseSessionRecord>(hc, filter, emptySet())
+        return importSessions(
+            sessions = sessions,
+            idOf = { it.metadata.id },
+            seen = seen,
+            build = { buildWorkoutRecords(hc, it, grants) },
+            commit = { entities, id -> dao.importAtomic(entities, SeenHcRecord(id)) },
+            signal = onRecordsAvailable
+        )
+    }
+
+    /**
+     * Reads every page of a record type. Throws on a repeated token or a page
+     * overflow, so a partial result is never returned as complete.
+     */
+    private suspend inline fun <reified T : Record> readAll(
+        hc: HealthConnectClient,
+        filter: TimeRangeFilter,
+        origins: Set<DataOrigin>
+    ): List<T> {
+        val out = mutableListOf<T>()
+        var token: String? = null
+        var pages = 0
+        do {
+            currentCoroutineContext().ensureActive()
+            val page = hc.readRecords(
+                ReadRecordsRequest<T>(filter, dataOriginFilter = origins, pageToken = token)
             )
-            newSeenIds += SeenHcRecord(session.metadata.id)
-        }
+            out += page.records
+            val next = page.pageToken
+            check(next == null || next != token) { "repeated page token" }
+            token = next
+            check(++pages <= MAX_PAGES) { "page limit exceeded" }
+        } while (token != null)
+        return out
+    }
 
-        // ---- Workouts ---------------------------------------------------------
-        val workouts = hc.readRecords(ReadRecordsRequest<ExerciseSessionRecord>(filter)).records
-        for (session in workouts) {
-            if (session.metadata.id in seen) continue
-            newEntities += buildWorkoutRecords(hc, session)
-            newSeenIds += SeenHcRecord(session.metadata.id)
-        }
-
-        if (newEntities.isNotEmpty() || newSeenIds.isNotEmpty()) {
-            if (newSeenIds.isNotEmpty()) seenDao.insertAll(newSeenIds)
-            if (newEntities.isNotEmpty()) {
-                dao.insertAll(newEntities)
-                Log.i(TAG, "Imported ${newEntities.size} records from Health Connect")
-                onRecordsAvailable()
-            }
+    /** A second, aggregate timeline would overlap the actual stage intervals. */
+    private fun sleepEntities(session: SleepSessionRecord): List<HealthRecordEntity> {
+        return session.stages.mapNotNull { stage ->
+            val mapped = mapSleepStage(stage.stage) ?: return@mapNotNull null
+            val startMs = stage.startTime.toEpochMilli()
+            val endMs = stage.endTime.toEpochMilli()
+            if (endMs <= startMs) null else HealthRecordMapper.sleepStage(mapped, startMs, endMs)
         }
     }
 
     private suspend fun buildWorkoutRecords(
         hc: HealthConnectClient,
-        session: ExerciseSessionRecord
+        session: ExerciseSessionRecord,
+        grants: WorkoutGrants
     ): List<HealthRecordEntity> {
         val startMs = session.startTime.toEpochMilli()
         val endMs = session.endTime.toEpochMilli()
         val window = TimeRangeFilter.between(session.startTime, session.endTime)
+        val origin = setOf(session.metadata.dataOrigin)
+        val activity = mapExerciseType(session.exerciseType)
 
-        // HR samples during the session
-        val hrSamples = hc.readRecords(ReadRecordsRequest<HeartRateRecord>(window)).records
-            .flatMap { it.samples }
-            .sortedBy { it.time.toEpochMilli() }
-            .map { HealthTlv.HrSample(it.time.toEpochMilli(), it.beatsPerMinute.toInt()) }
+        // HR is scoped to this session's origin and paginated.
+        val hrSamples = if (grants.heartRate) {
+            readAll<HeartRateRecord>(hc, window, origin)
+                .flatMap { it.samples }
+                .filter { it.time >= session.startTime && it.time <= session.endTime }
+                .sortedBy { it.time.toEpochMilli() }
+                .map { HealthTlv.HrSample(it.time.toEpochMilli(), it.beatsPerMinute.toInt()) }
+        } else {
+            emptyList()
+        }
 
-        // GPS route (requires READ_EXERCISE_ROUTE permission + user consent on some builds)
+        // Only import routes Health Connect already made available. Never launch a
+        // per-session consent UI from a background service.
         val gpsPoints = (session.exerciseRouteResult as? ExerciseRouteResult.Data)
-            ?.exerciseRoute?.route
-            ?.map {
-                HealthTlv.GpsPoint(
-                    (it.latitude * 1e7).toInt(),
-                    (it.longitude * 1e7).toInt(),
-                    it.altitude?.inMeters?.toFloat() ?: 0f,
-                    it.time.toEpochMilli()
-                )
-            }
-            ?: emptyList()
+                ?.exerciseRoute?.route
+                ?.map {
+                    HealthTlv.GpsPoint(
+                        (it.latitude * 1e7).toInt(),
+                        (it.longitude * 1e7).toInt(),
+                        it.altitude?.inMeters?.toFloat() ?: 0f,
+                        it.time.toEpochMilli()
+                    )
+                }
+                ?: emptyList()
 
         val hrChunks = hrSamples.chunked(HR_SAMPLES_PER_CHUNK)
         val gpsChunks = gpsPoints.chunked(GPS_POINTS_PER_CHUNK)
+        require(hrChunks.size <= 0xFFFF && gpsChunks.size <= 0xFFFF) { "Workout exceeds wire chunk count" }
 
         val avgHr = hrSamples.takeIf { it.isNotEmpty() }?.let { list -> list.sumOf { it.bpm } / list.size } ?: 0
         val maxHr = hrSamples.maxOfOrNull { it.bpm } ?: 0
 
-        val distanceMeters = hc.readRecords(ReadRecordsRequest<DistanceRecord>(window)).records
-            .sumOf { it.distance.inMeters.toDouble() }.toLong()
-        val caloriesKcal = hc.readRecords(ReadRecordsRequest<TotalCaloriesBurnedRecord>(window)).records
-            .sumOf { it.energy.inKilocalories }
+        // Walking and running distance is already emitted by passive DistanceCm
+        // records. Reporting it again in the header would double-count it on iOS.
+        val separateDistance = activity == HealthTlv.ACTIVITY_CYCLING || activity == HealthTlv.ACTIVITY_SWIMMING
+        // Bound aggregates to this session and source. Raw overlapping records
+        // from multiple providers can count an entire day against one workout.
+        val distance = DistanceRecord.DISTANCE_TOTAL
+        val energy = ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL
+        val metrics = setOfNotNull(
+            distance.takeIf { grants.distance && separateDistance },
+            energy.takeIf { grants.activeCalories }
+        )
+        val totals = if (metrics.isEmpty()) null else hc.aggregate(
+            AggregateRequest(metrics = metrics, timeRangeFilter = window, dataOriginFilter = origin)
+        )
+        val distanceMeters = totals?.get(distance)?.inMeters?.toLong()?.coerceIn(0L, 0xFFFFFFFFL) ?: 0L
+        val activeKcal = totals?.get(energy)?.inKilocalories ?: 0.0
 
         val entities = mutableListOf<HealthRecordEntity>()
         entities += HealthRecordMapper.workoutHeader(
-            activity = mapExerciseType(session.exerciseType),
+            activity = activity,
             startEpochMs = startMs,
             endEpochMs = endMs,
             activeMinutes = (endMs - startMs) / 60_000L,
-            caloriesTenths = (caloriesKcal * 10).toInt(),
+            caloriesTenths = (activeKcal * 10).toInt().coerceIn(0, 0xFFFF),
             distanceMeters = distanceMeters,
             avgHrBpm = avgHr,
             maxHrBpm = maxHr,
@@ -224,15 +353,6 @@ class HealthConnectReader(
         hrChunks.forEach { entities += HealthRecordMapper.workoutHrStream(it) }
         gpsChunks.forEach { entities += HealthRecordMapper.workoutGps(it) }
         return entities
-    }
-
-    /** null = skip the record entirely (UNKNOWN stage carries no useful signal). */
-    private fun mapSleepStage(hcStage: Int): Int? = when (hcStage) {
-        HC_STAGE_AWAKE, HC_STAGE_AWAKE_IN_BED, HC_STAGE_OUT_OF_BED -> HealthTlv.SLEEP_AWAKE
-        HC_STAGE_SLEEPING, HC_STAGE_LIGHT -> HealthTlv.SLEEP_LIGHT
-        HC_STAGE_DEEP -> HealthTlv.SLEEP_DEEP
-        HC_STAGE_REM -> HealthTlv.SLEEP_REM
-        else -> null
     }
 
     private fun mapExerciseType(hcType: Int): Int = when (hcType) {

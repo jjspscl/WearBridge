@@ -1,18 +1,11 @@
 package com.wearos.ancsbridge.health
 
 /**
- * In-memory step aggregation (roadmap B7). The OPW3's passive listener emits
- * a steps IntervalDataPoint every ~5 s with near-zero deltas even at rest —
- * inserting per point produced ~700 records/hour of noise. This bucket sums
- * deltas and yields ONE record per span, only when the sum is nonzero:
- * a stationary hour produces zero step records.
+ * Pending steps accumulation (roadmap B7). Deltas are summed into one record
+ * per span. Zero deltas never start or extend a bucket.
  *
- * Zero-delta points neither start nor extend a bucket, so a bucket's
- * interval always spans real movement (first nonzero start to last
- * nonzero end).
- *
- * Not thread-safe — callers must confine access (the collector
- * synchronizes on the instance).
+ * Confined to the collector's serial consumer. No locking here.
+ * Persisted through the Room checkpoint (see HealthDao.commitTransition).
  */
 internal class StepsBucket(private val spanMs: Long) {
 
@@ -37,12 +30,22 @@ internal class StepsBucket(private val spanMs: Long) {
     fun isDue(nowMs: Long): Boolean =
         !empty && total > 0 && nowMs - firstStartMs >= spanMs
 
-    /**
-     * Returns the summed entry when nonzero and resets all state; returns
-     * null (and still resets) otherwise.
-     */
+    /** Current pending accumulation without resetting it (null when empty). */
+    fun snapshot(): Entry? =
+        if (!empty && total > 0) Entry(total, firstStartMs, lastEndMs) else null
+
+    /** Reinstates a pending accumulation loaded from the checkpoint. */
+    fun restore(entry: Entry) {
+        if (entry.totalSteps <= 0) return
+        total = entry.totalSteps
+        empty = false
+        firstStartMs = entry.startMs
+        lastEndMs = entry.endMs
+    }
+
+    /** Returns the summed entry when nonzero and resets all state. */
     fun drain(): Entry? {
-        val entry = if (!empty && total > 0) Entry(total, firstStartMs, lastEndMs) else null
+        val entry = snapshot()
         total = 0
         empty = true
         firstStartMs = 0

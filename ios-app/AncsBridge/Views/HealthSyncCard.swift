@@ -4,6 +4,7 @@ import SwiftUI
 /// counts, watch battery, and the last error (if any).
 struct HealthSyncCard: View {
     @ObservedObject var health: HealthSyncManager
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -16,7 +17,7 @@ struct HealthSyncCard: View {
                     Text("Watch → Apple Health")
                         .font(.body)
                         .fontWeight(.medium)
-                    Text(health.isHealthKitAuthorized ? "Some or all writes allowed" : "No HealthKit write access")
+                    Text(health.isHealthKitAuthorized ? (health.deniedMetrics.isEmpty ? "All writes allowed" : "Partial write access") : "No HealthKit write access")
                         .font(.caption)
                         .foregroundColor(health.isHealthKitAuthorized ? .secondary : .orange)
                 }
@@ -60,6 +61,12 @@ struct HealthSyncCard: View {
                 .padding(.top, 2)
             }
 
+            if !health.deniedMetrics.isEmpty {
+                Text("Not allowed: " + health.deniedMetrics.map(\.label).joined(separator: ", "))
+                    .font(.caption)
+                    .foregroundColor(.orange)
+            }
+
             if let error = health.lastError {
                 Text(error)
                     .font(.caption)
@@ -70,6 +77,9 @@ struct HealthSyncCard: View {
         .padding(16)
         .background(Color(.secondarySystemGroupedBackground))
         .cornerRadius(12)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { health.refreshAuthorization() }
+        }
     }
 
     private func statTile(value: String, label: String) -> some View {

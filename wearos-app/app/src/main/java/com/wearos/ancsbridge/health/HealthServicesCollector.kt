@@ -7,39 +7,48 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.health.services.client.HealthServices
-import androidx.health.services.client.MeasureCallback
 import androidx.health.services.client.PassiveListenerCallback
-import androidx.health.services.client.data.DataType
-import androidx.health.services.client.data.DataTypeAvailability
 import androidx.health.services.client.data.DataPointContainer
+import androidx.health.services.client.data.DataType
 import androidx.health.services.client.data.PassiveListenerConfig
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 
 /**
- * Battery-conscious collection via Wear OS Health Services
- * (health-services-client 1.1.0), plus battery level changes. Everything
- * lands in Room; HealthSyncManager delivers it to the iPhone.
+ * Battery-conscious collection via Wear OS Health Services passive monitoring,
+ * plus battery level changes. Everything lands in Room; HealthSyncManager
+ * delivers it to the iPhone.
  *
- * Roadmap B7 (revised after on-hardware verification): the passive listener
- * requests STEPS only, and on this OEM it still emits a steps IntervalDataPoint
- * every ~5 s with near-zero deltas at rest — so step deltas are aggregated in
- * memory ([StepsBucket]: one summed record per 5 min, zero buckets skipped).
- * Heart rate is polled on a 5-minute cycle via MeasureClient with HARD
- * containment: exactly one sample is accepted per cycle (AtomicBoolean
- * compareAndSet) and the callback is unregistered the instant it flips —
- * the register→take-first→unregister pattern without the guard stacked
- * callbacks on real hardware and streamed at ~0.7 samples/s.
+ * Concurrency: every state change (passive callbacks, minute tick, battery,
+ * registration) runs as a task on one serial consumer coroutine. Callbacks
+ * only enqueue. No task interleaves with another.
  *
- * BODY_SENSORS / ACTIVITY_RECOGNITION runtime permissions are requested
- * in MainActivity.
+ * Grants, re-evaluated every minute and on registration failure:
+ *  - motion (STEPS / FLOORS / DISTANCE): ACTIVITY_RECOGNITION.
+ *  - passive HEART_RATE_BPM: BODY_SENSORS AND BODY_SENSORS_BACKGROUND, and the
+ *    device must advertise HEART_RATE_BPM. No MeasureClient fallback.
+ *  If HR registration fails, the collector re-registers motion-only and blocks
+ *  HR until the grants change. Other failures retry on the next tick.
+ *
+ * Heart rate is gated on sample timestamps (≥ HR_MIN_INTERVAL_MS between
+ * accepted samples), so batched and out-of-order samples behave the same as
+ * live ones.
+ *
+ * Steps: interval STEPS is preferred. STEPS_DAILY is used only when interval
+ * steps are unsupported. Pending buckets and counter high-water marks are
+ * checkpointed in Room and committed atomically with emitted records.
  */
 class HealthServicesCollector(
     private val context: Context,
@@ -51,39 +60,51 @@ class HealthServicesCollector(
     companion object {
         private const val TAG = "HealthCollector"
 
-        // HR poll cadence (B7): 5 min. Trade-off: rest HR in Apple Health
-        // at minute-scale cadence with the sensor hot for only ~seconds per
-        // cycle, vs. ~86k samples/day with continuous passive streaming.
-        private const val HR_POLL_INTERVAL_MS = 300_000L
+        /** Accepted HR samples are at least this far apart, measured on sample timestamps. */
+        private const val HR_MIN_INTERVAL_MS = 300_000L
 
-        // First poll shortly after start so a fresh install shows HR quickly.
-        private const val HR_POLL_INITIAL_DELAY_MS = 15_000L
-
-        // How long one poll waits for a sample before giving up (off-wrist,
-        // sensor unavailable). No retry storm — the next cycle tries again.
-        private const val HR_POLL_WINDOW_MS = 20_000L
-
-        // Steps aggregation: one summed record per bucket span; the flush
-        // job checks every minute whether a bucket is due.
         private const val STEPS_BUCKET_SPAN_MS = 300_000L
-        private const val STEPS_BUCKET_CHECK_MS = 60_000L
+        private const val TICK_MS = 60_000L
+        private const val CAPABILITY_TIMEOUT_S = 10L
+        private const val CLEAR_TIMEOUT_S = 5L
 
-        // Safety valve for the Room buffer: unsent records older than this
-        // are dropped so a long-dead link can't grow the DB forever.
+        // Unsent records older than this are dropped so a dead link can't grow the DB forever.
         private const val RECORD_RETENTION_MS = 14L * 24 * 60 * 60 * 1000
+
+        private const val PERM_BODY_SENSORS = "android.permission.BODY_SENSORS"
+        private const val PERM_BODY_SENSORS_BACKGROUND = "android.permission.BODY_SENSORS_BACKGROUND"
+        private const val PERM_ACTIVITY_RECOGNITION = "android.permission.ACTIVITY_RECOGNITION"
+
+        private const val CP_STEPS_BUCKET = "steps_bucket"
+        private const val CP_FLOORS = "floors"
+        private const val CP_DISTANCE = "distance"
+        private const val CP_STEPS_DAILY = "steps_daily"
     }
+
+    private data class Grants(val motion: Boolean, val hr: Boolean)
 
     private val healthClient = HealthServices.getClient(context)
     private val passiveClient = healthClient.passiveMonitoringClient
-    private val directExecutor = java.util.concurrent.Executor { it.run() }
+    private val directExecutor = Executor { it.run() }
 
     private var lastBatteryPercent = -1
     private var lastBatteryRecordMs = 0L
-    private var hrPollJob: Job? = null
-    private var stepsFlushJob: Job? = null
 
-    /** Confined via synchronized(this) — see StepsBucket. */
+    private val work = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    private var tickJob: Job? = null
+
+    // ---- Confined to the consumer coroutine ----------------------------------
+    private val floors = DailyCounter()
+    private val distance = DailyCounter()
+    private val dailySteps = DailyCounter()
     private val stepsBucket = StepsBucket(STEPS_BUCKET_SPAN_MS)
+    private var capabilities: Set<DataType<*, *>>? = null
+    private var useDailySteps = false
+    private var registeredTypes: Set<DataType<*, *>> = emptySet()
+    private var lastGrants: Grants? = null
+    private var hrBlocked = false
+    private var lastHrTs: Long? = null
+    private val pendingRecords = mutableListOf<HealthRecordEntity>()
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
@@ -95,7 +116,7 @@ class HealthServicesCollector(
             if (pct != lastBatteryPercent || now - lastBatteryRecordMs > 3_600_000L) {
                 lastBatteryPercent = pct
                 lastBatteryRecordMs = now
-                scope.launch {
+                post {
                     dao.insert(HealthRecordMapper.battery(pct, now))
                     onRecordsAvailable()
                 }
@@ -103,197 +124,53 @@ class HealthServicesCollector(
         }
     }
 
-    private val floors = DailyCounter()
-    private val distance = DailyCounter()
-    private val dailySteps = DailyCounter()
-    @Volatile private var useDailySteps = false
-
-    private fun delta(counter: DailyCounter, value: Double, end: Instant) =
-        counter.update(value, end.toEpochMilli(), end.atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay())
-
-    private fun queue(record: HealthRecordEntity) {
-        scope.launch {
-            dao.insert(record)
-            onRecordsAvailable()
-        }
-    }
-
     fun start() {
-        scope.launch {
-            try {
-                val types = mutableSetOf<androidx.health.services.client.data.DeltaDataType<*, *>>()
-                val supported = runCatching {
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        passiveClient.getCapabilitiesAsync().get(10, java.util.concurrent.TimeUnit.SECONDS)
-                            .supportedDataTypesPassiveMonitoring
-                    }
-                }.getOrNull()
-                useDailySteps = supported != null && DataType.STEPS !in supported && DataType.STEPS_DAILY in supported
-                if (useDailySteps) types.add(DataType.STEPS_DAILY)
-                else if (supported == null || DataType.STEPS in supported) types.add(DataType.STEPS)
-                if (supported != null) {
-                    if (DataType.FLOORS_DAILY in supported) types.add(DataType.FLOORS_DAILY)
-                    if (DataType.DISTANCE_DAILY in supported) types.add(DataType.DISTANCE_DAILY)
+        scope.launch(Dispatchers.Default) {
+            for (task in work) {
+                try {
+                    task()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "collector task failed: ${e.javaClass.simpleName}")
                 }
-                if (types.isEmpty()) return@launch
-                val config = PassiveListenerConfig.builder()
-                    .setDataTypes(types)
-                    .setShouldUserActivityInfoBeRequested(false)
-                    .build()
-                // setPassiveListenerCallback(config, executor, callback) is void in
-                // health-services-client 1.1.0 — registration failures arrive via
-                // callback.onRegistrationFailed instead.
-                passiveClient.setPassiveListenerCallback(config, directExecutor, callback)
-                Log.i(TAG, "Passive monitoring registration requested for steps (HR is polled)")
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to register passive monitoring: ${e.message}")
             }
         }
         context.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-
-        // Single poll loop: one cycle at a time, 5 min apart — early
-        // re-registration is structurally impossible.
-        hrPollJob = scope.launch {
-            delay(HR_POLL_INITIAL_DELAY_MS)
-            while (true) {
-                pollHeartRateOnce()
-                delay(HR_POLL_INTERVAL_MS)
-            }
-        }
-
-        stepsFlushJob = scope.launch {
-            while (true) {
-                delay(STEPS_BUCKET_CHECK_MS)
-                drainStepsBucketIfDue()
-            }
-        }
-
-        // One-shot prune on start (service restarts are rare; cheap query).
-        scope.launch {
+        post {
+            restoreCheckpoints()
             val cutoff = System.currentTimeMillis() - RECORD_RETENTION_MS
             val pruned = dao.deleteOlderThan(cutoff)
             if (pruned > 0) Log.i(TAG, "Pruned $pruned health records older than 14 days")
+            reconcile()
+        }
+        tickJob = scope.launch {
+            while (true) {
+                delay(TICK_MS)
+                post { tick() }
+            }
         }
     }
 
     fun stop() {
-        hrPollJob?.cancel()
-        hrPollJob = null
-        stepsFlushJob?.cancel()
-        stepsFlushJob = null
-        // Synchronous: the service scope is about to be cancelled, so a
-        // scope.launch'd clear would never run.
-        try {
-            passiveClient.clearPassiveListenerCallbackAsync()
-        } catch (e: Exception) {
-            Log.w(TAG, "clearPassiveListenerCallbackAsync failed: ${e.message}")
-        }
+        tickJob?.cancel()
+        tickJob = null
+        // The service cancels its scope immediately after stop. Each accepted
+        // update checkpoints itself; never enqueue a final write that cannot run.
+        runCatching { passiveClient.clearPassiveListenerCallbackAsync() }
+            .onFailure { Log.w(TAG, "clearPassiveListenerCallbackAsync failed: ${it.javaClass.simpleName}") }
+        work.close()
         try {
             context.unregisterReceiver(batteryReceiver)
         } catch (_: IllegalArgumentException) {
         }
     }
 
-    /**
-     * One HR sample, HARD-contained. The cycleClosed flag flips exactly once
-     * (compareAndSet); the callback unregisters itself the instant it flips,
-     * and every further onDataReceived is dropped. measureClient.
-     * registerMeasureCallback is void in 1.1.0 — failures arrive via
-     * onRegistrationFailed.
-     */
-    private suspend fun pollHeartRateOnce() {
-        val measureClient = healthClient.measureClient
-        val cycleClosed = AtomicBoolean(false)
-        val sample = CompletableDeferred<Pair<Int, Long>?>() // bpm to wall-clock ms
-        // Logging only — benign cross-thread skew.
-        var callbackFires = 0
-
-        val measureCallback = object : MeasureCallback {
-            override fun onAvailabilityChanged(
-                dataType: androidx.health.services.client.data.DeltaDataType<*, *>,
-                availability: androidx.health.services.client.data.Availability
-            ) {
-                callbackFires++
-                val usable = availability is DataTypeAvailability &&
-                    (availability == DataTypeAvailability.AVAILABLE ||
-                        availability == DataTypeAvailability.ACQUIRING)
-                if (!usable && cycleClosed.compareAndSet(false, true)) {
-                    // UNAVAILABLE / UNAVAILABLE_DEVICE_OFF_BODY / etc. — no
-                    // point waiting the full window.
-                    Log.d(TAG, "HR poll: sensor unavailable ($availability) — skipping cycle")
-                    sample.complete(null)
-                    try {
-                        measureClient.unregisterMeasureCallbackAsync(DataType.HEART_RATE_BPM, this)
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-
-            override fun onDataReceived(dataPoints: DataPointContainer) {
-                callbackFires++
-                // HARD guard: nothing is accepted after the cycle closed —
-                // unregister lag must not turn into extra samples.
-                if (cycleClosed.get()) return
-                val p = dataPoints.getData(DataType.HEART_RATE_BPM).firstOrNull() ?: return
-                if (cycleClosed.compareAndSet(false, true)) {
-                    val bootInstant = Instant.now().minusMillis(SystemClock.elapsedRealtime())
-                    sample.complete(Pair(p.value.toInt(), p.getTimeInstant(bootInstant).toEpochMilli()))
-                    try {
-                        measureClient.unregisterMeasureCallbackAsync(DataType.HEART_RATE_BPM, this)
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-
-            override fun onRegistrationFailed(throwable: Throwable) {
-                if (cycleClosed.compareAndSet(false, true)) {
-                    Log.d(TAG, "HR poll registration failed: ${throwable.message}")
-                    sample.complete(null)
-                }
-            }
-        }
-
-        try {
-            measureClient.registerMeasureCallback(DataType.HEART_RATE_BPM, directExecutor, measureCallback)
-        } catch (e: Exception) {
-            Log.d(TAG, "HR poll: register threw ${e.message}")
-            cycleClosed.set(true)
-            return
-        }
-
-        try {
-            val result = withTimeoutOrNull(HR_POLL_WINDOW_MS) { sample.await() }
-            Log.i(
-                TAG,
-                "HR poll cycle: ${if (result != null) "sample bpm=${result.first}" else "no sample"} (callback fired $callbackFires times)"
-            )
-            if (result != null) {
-                dao.insert(HealthRecordMapper.heartRate(result.first, result.second))
-                onRecordsAvailable()
-            }
-        } finally {
-            // Ensure late callbacks stay dropped even on window timeout.
-            cycleClosed.set(true)
-            try {
-                measureClient.unregisterMeasureCallbackAsync(DataType.HEART_RATE_BPM, measureCallback)
-            } catch (_: Exception) {
-            }
-        }
+    private fun post(block: suspend () -> Unit) {
+        work.trySend(block)
     }
 
-    private fun drainStepsBucketIfDue() {
-        val now = System.currentTimeMillis()
-        val entry = synchronized(stepsBucket) {
-            if (stepsBucket.isDue(now)) stepsBucket.drain() else null
-        }
-        if (entry != null) {
-            scope.launch {
-                dao.insert(HealthRecordMapper.steps(entry.totalSteps, entry.startMs, entry.endMs))
-                Log.d(TAG, "Steps bucket flushed: ${entry.totalSteps} steps over ${entry.endMs - entry.startMs} ms")
-                onRecordsAvailable()
-            }
-        }
-    }
+    // ---- Passive callbacks: enqueue only ---------------------------------------
 
     private val callback = object : PassiveListenerCallback {
         override fun onRegistered() {
@@ -301,48 +178,220 @@ class HealthServicesCollector(
         }
 
         override fun onRegistrationFailed(throwable: Throwable) {
-            Log.e(TAG, "Passive listener registration failed: ${throwable.message}")
+            Log.e(TAG, "Passive listener registration failed: ${throwable.javaClass.simpleName}")
+            post { onRegistrationFailedTask() }
         }
 
         override fun onPermissionLost() {
-            Log.e(TAG, "Health Services permission lost — regrant BODY_SENSORS/ACTIVITY_RECOGNITION")
+            Log.e(TAG, "Health Services permission lost — re-evaluating grants")
+            post { registeredTypes = emptySet() }
         }
 
         override fun onNewDataPointsReceived(dataPoints: DataPointContainer) {
-            // Passive carries motion counts (HR is exclusively MeasureClient-polled
-            // so the cadence is guaranteed). The OPW3 emits a point every ~5 s
-            // with near-zero deltas at rest — aggregate, never insert per point.
-            // Data points carry durations-from-boot, converted to wall-clock via
-            // the boot instant (now − elapsedRealtime). The converters use
-            // Java-style names (getStartInstant/getEndInstant) in 1.1.0.
-            val bootInstant = Instant.now().minusMillis(SystemClock.elapsedRealtime())
-            dataPoints.getData(DataType.FLOORS_DAILY).forEach { p ->
-                delta(floors, p.value, p.getEndInstant(bootInstant))?.let {
-                    queue(HealthRecordMapper.floors(it.count, it.start, it.end))
-                }
-            }
-            dataPoints.getData(DataType.DISTANCE_DAILY).forEach { p ->
-                delta(distance, p.value * 100.0, p.getEndInstant(bootInstant))?.let {
-                    queue(HealthRecordMapper.distanceCm(it.count, it.start, it.end))
-                }
-            }
-            synchronized(stepsBucket) {
-                if (useDailySteps) {
-                    dataPoints.getData(DataType.STEPS_DAILY).forEach { p ->
-                        delta(dailySteps, p.value.toDouble(), p.getEndInstant(bootInstant))?.let {
-                            stepsBucket.add(it.count, it.start, it.end)
-                        }
-                    }
-                    return
-                }
-                dataPoints.getData(DataType.STEPS).forEach { p ->
-                    stepsBucket.add(
-                        p.value,
-                        p.getStartInstant(bootInstant).toEpochMilli(),
-                        p.getEndInstant(bootInstant).toEpochMilli()
-                    )
-                }
+            val boot = Instant.now().minusMillis(SystemClock.elapsedRealtime())
+            post { handlePoints(dataPoints, boot) }
+        }
+    }
+
+    // ---- Consumer tasks --------------------------------------------------------
+
+    private fun granted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    private fun currentGrants(): Grants = Grants(
+        motion = granted(PERM_ACTIVITY_RECOGNITION),
+        hr = granted(PERM_BODY_SENSORS) && granted(PERM_BODY_SENSORS_BACKGROUND)
+    )
+
+    private suspend fun fetchCapabilities(): Set<DataType<*, *>>? = withContext(Dispatchers.IO) {
+        runCatching {
+            passiveClient.getCapabilitiesAsync().get(CAPABILITY_TIMEOUT_S, TimeUnit.SECONDS)
+                .supportedDataTypesPassiveMonitoring
+        }.getOrNull()
+    }
+
+    private suspend fun clearRegistration() {
+        withContext(Dispatchers.IO) {
+            runCatching { passiveClient.clearPassiveListenerCallbackAsync().get(CLEAR_TIMEOUT_S, TimeUnit.SECONDS) }
+        }
+        registeredTypes = emptySet()
+    }
+
+    /** Brings the registration in line with current grants and capabilities. */
+    private suspend fun reconcile() {
+        val supported = capabilities ?: fetchCapabilities()?.also { capabilities = it }
+        val grants = currentGrants()
+        if (grants != lastGrants) {
+            hrBlocked = false
+            lastGrants = grants
+        }
+
+        useDailySteps = supported != null && DataType.STEPS !in supported && DataType.STEPS_DAILY in supported
+        val types = mutableSetOf<DataType<*, *>>()
+        if (grants.motion) {
+            if (useDailySteps) types += DataType.STEPS_DAILY
+            else if (supported == null || DataType.STEPS in supported) types += DataType.STEPS
+            if (supported != null) {
+                if (DataType.FLOORS_DAILY in supported) types += DataType.FLOORS_DAILY
+                if (DataType.DISTANCE_DAILY in supported) types += DataType.DISTANCE_DAILY
             }
         }
+        if (grants.hr && !hrBlocked && supported != null && DataType.HEART_RATE_BPM in supported) {
+            types += DataType.HEART_RATE_BPM
+        }
+
+        if (types == registeredTypes) return
+        if (registeredTypes.isNotEmpty()) clearRegistration()
+        if (types.isEmpty()) {
+            Log.i(TAG, "No granted passive metrics — not registered")
+            return
+        }
+        try {
+            val config = PassiveListenerConfig.builder()
+                .setDataTypes(types)
+                .setShouldUserActivityInfoBeRequested(false)
+                .build()
+            passiveClient.setPassiveListenerCallback(config, directExecutor, callback)
+            registeredTypes = types
+            Log.i(TAG, "Passive registration: motion=${grants.motion} hr=${DataType.HEART_RATE_BPM in types} blocked=$hrBlocked")
+        } catch (e: Exception) {
+            Log.e(TAG, "Passive registration threw: ${e.javaClass.simpleName}")
+            if (DataType.HEART_RATE_BPM in types) {
+                hrBlocked = true
+                reconcile()
+            }
+        }
+    }
+
+    /** HR-including registration failed: drop HR and register motion-only. Other failures retry on tick. */
+    private suspend fun onRegistrationFailedTask() {
+        val hrWasRegistered = DataType.HEART_RATE_BPM in registeredTypes
+        registeredTypes = emptySet()
+        if (hrWasRegistered) {
+            hrBlocked = true
+            Log.w(TAG, "Passive HR registration failed — falling back to motion-only")
+            reconcile()
+        }
+    }
+
+    private suspend fun tick() {
+        val now = System.currentTimeMillis()
+        if (stepsBucket.isDue(now)) {
+            val entry = stepsBucket.drain()
+            val records = if (entry != null) {
+                listOf(HealthRecordMapper.steps(entry.totalSteps, entry.startMs, entry.endMs))
+            } else {
+                emptyList()
+            }
+            commit(records)
+        } else if (pendingRecords.isNotEmpty()) {
+            commit(emptyList())
+        }
+        reconcile()
+    }
+
+    private suspend fun restoreCheckpoints() {
+        val rows = dao.loadCheckpoints().associateBy { it.name }
+        rows[CP_STEPS_BUCKET]?.let {
+            if (it.pendingTotal > 0) stepsBucket.restore(StepsBucket.Entry(it.pendingTotal, it.pendingStart, it.pendingEnd))
+        }
+        rows[CP_FLOORS]?.let { floors.restore(DailyCounter.State(it.day, it.high, it.lastTs)) }
+        rows[CP_DISTANCE]?.let { distance.restore(DailyCounter.State(it.day, it.high, it.lastTs)) }
+        rows[CP_STEPS_DAILY]?.let { dailySteps.restore(DailyCounter.State(it.day, it.high, it.lastTs)) }
+    }
+
+    /**
+     * Writes outgoing records plus the full current checkpoint in one transaction.
+     * A pending bucket with no steps is kept; an empty bucket removes its row.
+     */
+    private suspend fun commit(records: List<HealthRecordEntity>) {
+        val upserts = mutableListOf<CollectorCheckpointEntity>()
+        val deletes = mutableListOf<String>()
+        floors.snapshot()?.let { upserts += counterRow(CP_FLOORS, it) }
+        distance.snapshot()?.let { upserts += counterRow(CP_DISTANCE, it) }
+        dailySteps.snapshot()?.let { upserts += counterRow(CP_STEPS_DAILY, it) }
+        val bucket = stepsBucket.snapshot()
+        if (bucket != null) {
+            upserts += CollectorCheckpointEntity(
+                name = CP_STEPS_BUCKET, day = 0, high = 0, lastTs = 0,
+                pendingTotal = bucket.totalSteps, pendingStart = bucket.startMs, pendingEnd = bucket.endMs
+            )
+        } else {
+            deletes += CP_STEPS_BUCKET
+        }
+        // A failed transaction leaves the outgoing rows in memory. A later
+        // checkpoint must include those same rows before advancing the counters.
+        pendingRecords += records
+        withContext(NonCancellable) {
+            dao.commitTransition(pendingRecords, upserts, deletes)
+            if (pendingRecords.isNotEmpty()) {
+                pendingRecords.clear()
+                onRecordsAvailable()
+            }
+        }
+    }
+
+    private fun counterRow(name: String, state: DailyCounter.State) = CollectorCheckpointEntity(
+        name = name, day = state.day, high = state.high, lastTs = state.last,
+        pendingTotal = 0, pendingStart = 0, pendingEnd = 0
+    )
+
+    private fun delta(counter: DailyCounter, value: Double, end: Instant) =
+        counter.update(value, end.toEpochMilli(), end.atZone(java.time.ZoneId.systemDefault()).toLocalDate().toEpochDay())
+
+    /** Samples are gated on their own timestamps, not on wall-clock arrival. */
+    private fun acceptHr(tsMs: Long): Boolean {
+        val last = lastHrTs
+        if (last != null && tsMs - last < HR_MIN_INTERVAL_MS) return false
+        lastHrTs = tsMs
+        return true
+    }
+
+    private suspend fun handlePoints(dp: DataPointContainer, boot: Instant) {
+        val out = mutableListOf<HealthRecordEntity>()
+        val grants = currentGrants()
+        if (grants.hr) {
+            dp.getData(DataType.HEART_RATE_BPM)
+                .map { it.value.toInt() to it.getTimeInstant(boot).toEpochMilli() }
+                .sortedBy { it.second }
+                .forEach { (bpm, ts) ->
+                    if (bpm > 0 && acceptHr(ts)) out += HealthRecordMapper.heartRate(bpm, ts)
+                }
+        }
+        val motionChanged = grants.motion && collectMotion(dp, boot, out)
+        if (motionChanged || out.isNotEmpty()) commit(out)
+    }
+
+    private fun collectMotion(dp: DataPointContainer, boot: Instant, out: MutableList<HealthRecordEntity>): Boolean {
+        val previous = stepsBucket.snapshot()
+        val floorPoints = dp.getData(DataType.FLOORS_DAILY)
+        val distancePoints = dp.getData(DataType.DISTANCE_DAILY)
+        floorPoints.sortedBy { it.endDurationFromBoot }.forEach { p ->
+            delta(floors, p.value, p.getEndInstant(boot))?.let {
+                out += HealthRecordMapper.floors(it.count, it.start, it.end)
+            }
+        }
+        distancePoints.sortedBy { it.endDurationFromBoot }.forEach { p ->
+            delta(distance, p.value * 100.0, p.getEndInstant(boot))?.let {
+                out += HealthRecordMapper.distanceCm(it.count, it.start, it.end)
+            }
+        }
+        if (useDailySteps) {
+            dp.getData(DataType.STEPS_DAILY).sortedBy { it.endDurationFromBoot }.forEach { p ->
+                delta(dailySteps, p.value.toDouble(), p.getEndInstant(boot))?.let {
+                    stepsBucket.add(it.count, it.start, it.end)
+                }
+            }
+        } else {
+            dp.getData(DataType.STEPS).forEach { p ->
+                stepsBucket.add(
+                    p.value,
+                    p.getStartInstant(boot).toEpochMilli(),
+                    p.getEndInstant(boot).toEpochMilli()
+                )
+            }
+        }
+        return previous != stepsBucket.snapshot() || floorPoints.isNotEmpty() || distancePoints.isNotEmpty() ||
+            (useDailySteps && dp.getData(DataType.STEPS_DAILY).isNotEmpty())
     }
 }
