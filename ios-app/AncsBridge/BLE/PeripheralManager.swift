@@ -240,6 +240,28 @@ class PeripheralManager: NSObject, ObservableObject {
         matchCodes[id] = nil
     }
 
+    /// Forgets offline system-discovery entries. Compared only with the discovery cache, never with directory identities.
+    func forgetDiscovered(_ ids: Set<UUID>) {
+        refreshConnectedWatches()
+        if watchList.forgetOffline(ids) { persistWatchList() }
+        discoveredWatches = watchList.rows
+    }
+
+    /// Discovery entries not seen for 30 days. Offered for cleanup only, never removed automatically.
+    func unusedDiscoveryIDs(now: Date = Date()) -> Set<UUID> {
+        watchList.unusedIDs(now: now)
+    }
+
+    /// Saved watches not connected for 30 days and not currently subscribed.
+    func unusedWatchIDs(now: Date = Date()) -> Set<UUID> {
+        directory.unusedIDs(now: now, online: subscribers)
+    }
+
+    /// Last system-discovery sighting of a discovery entry, if recorded.
+    func discoveryLastSeen(_ id: UUID) -> Date? {
+        watchList.saved.first { $0.id == id.uuidString }?.lastSeen
+    }
+
     /// Start or stop call state observing based on the current setting.
     func updateCallStateObserving() {
         if directory.selected?.liveCalls == true {
@@ -280,15 +302,18 @@ class PeripheralManager: NSObject, ObservableObject {
             // Previously discovered devices can temporarily lose their name.
             connected[device.identifier] = device.name ?? ""
         }
-        if watchList.merge(connected), let data = try? JSONEncoder().encode(watchList.saved) {
-            UserDefaults.standard.set(data, forKey: Self.persistedWatchesKey)
-        }
+        if watchList.merge(connected, now: Date()) { persistWatchList() }
         if discoveredWatches != watchList.rows { discoveredWatches = watchList.rows }
     }
 
     // MARK: - Watch Persistence
 
     private static let persistedWatchesKey = "persistedWatches"
+
+    private func persistWatchList() {
+        guard let data = try? JSONEncoder().encode(watchList.saved) else { return }
+        UserDefaults.standard.set(data, forKey: Self.persistedWatchesKey)
+    }
 
     private func loadPersistedWatches() -> [PersistedWatch] {
         guard let data = UserDefaults.standard.data(forKey: Self.persistedWatchesKey),
@@ -635,6 +660,7 @@ extension PeripheralManager: CBPeripheralManagerDelegate {
                     watchNotice = nil
                     pendingHealthControl.removeAll()
                     receivedHello = true
+                    directory.markConnected(request.central.identifier, at: Date())
                     history.record(.ready)
                 }
                 if receivedHello, decoded != nil { lastBridgeSignal = Date() }
@@ -766,6 +792,8 @@ struct DiscoveredWatch: Identifiable, Equatable {
 struct PersistedWatch: Codable, Equatable {
     let id: String // UUID string
     let name: String
+    /// Last system-discovery sighting. Nil for entries saved by earlier builds.
+    var lastSeen: Date? = nil
 }
 
 /// Only identity or display name changes need persistence. Link changes are
@@ -773,38 +801,85 @@ struct PersistedWatch: Codable, Equatable {
 struct WatchDiscovery {
     private static let patterns = ["pixel watch", "galaxy watch", "ticwatch", "fossil", "oppo watch",
                                    "oneplus watch", "mobvoi", "wear os", "ancs"]
+    /// A refreshed last-seen time is persisted at most once per day. Legacy entries without a time get one on first sighting.
+    static let lastSeenPersistInterval: TimeInterval = 86_400
+    /// Offline watches unused this long are offered for cleanup.
+    static let unusedInterval: TimeInterval = 30 * 86_400
     private(set) var saved: [PersistedWatch]
     private(set) var rows: [DiscoveredWatch] = []
-    private var previous: Set<UUID>?
+    private var online = Set<UUID>()
 
     init(saved: [PersistedWatch]) { self.saved = saved }
 
-    mutating func merge(_ connected: [UUID: String]) -> Bool {
+    /// Returns true only when the persisted list changed (new or renamed watch, or a
+    /// throttled last-seen refresh). Link state alone never returns true.
+    mutating func merge(_ connected: [UUID: String], now: Date = Date()) -> Bool {
         // Do not retain unrelated accessory names or identifiers in the cache.
-        var online = Set<UUID>()
+        var nextOnline = Set<UUID>()
         var changed = false
         for (id, name) in connected {
             if let index = saved.firstIndex(where: { $0.id == id.uuidString }) {
-                online.insert(id)
-                guard !name.isEmpty, saved[index].name != name else { continue }
-                saved[index] = PersistedWatch(id: id.uuidString, name: name)
+                nextOnline.insert(id)
+                if !name.isEmpty, saved[index].name != name {
+                    saved[index] = PersistedWatch(id: id.uuidString, name: name, lastSeen: now)
+                    changed = true
+                } else {
+                    changed = touch(index, at: now) || changed
+                }
             } else {
                 let lower = name.lowercased()
                 guard Self.patterns.contains(where: { lower.contains($0) }) else { continue }
-                online.insert(id)
-                saved.append(PersistedWatch(id: id.uuidString, name: name))
+                nextOnline.insert(id)
+                saved.append(PersistedWatch(id: id.uuidString, name: name, lastSeen: now))
+                changed = true
             }
-            changed = true
         }
-        guard changed || previous != online else { return false }
-        previous = online
-        rows = saved.compactMap { watch -> DiscoveredWatch? in
+        online = nextOnline
+        rows = buildRows()
+        return changed
+    }
+
+    /// Removes saved entries that are offline. Connected ids are ignored.
+    mutating func forgetOffline(_ ids: Set<UUID>) -> Bool {
+        let targets = ids.subtracting(online)
+        let before = saved.count
+        saved.removeAll { watch in
+            guard let id = UUID(uuidString: watch.id) else { return false }
+            return targets.contains(id)
+        }
+        guard saved.count != before else { return false }
+        rows = buildRows()
+        return true
+    }
+
+    /// Offline entries with a known last-seen date older than `unusedInterval`.
+    func unusedIDs(now: Date) -> Set<UUID> {
+        Set(saved.compactMap { watch -> UUID? in
+            guard let id = UUID(uuidString: watch.id), !online.contains(id),
+                  let last = watch.lastSeen, now.timeIntervalSince(last) > Self.unusedInterval else { return nil }
+            return id
+        })
+    }
+
+    /// Returns true when the persisted value must be written. Legacy entries (nil time) are
+    /// persisted once they gain a time, so the first sighting survives restarts.
+    private mutating func touch(_ index: Int, at now: Date) -> Bool {
+        guard let last = saved[index].lastSeen else {
+            saved[index].lastSeen = now
+            return true
+        }
+        guard now.timeIntervalSince(last) >= Self.lastSeenPersistInterval else { return false }
+        saved[index].lastSeen = now
+        return true
+    }
+
+    private func buildRows() -> [DiscoveredWatch] {
+        saved.compactMap { watch -> DiscoveredWatch? in
             guard let id = UUID(uuidString: watch.id) else { return nil }
             return DiscoveredWatch(id: id, name: watch.name, isConnected: online.contains(id))
         }.sorted { a, b in
             if a.isConnected != b.isConnected { return a.isConnected }
             return a.name == b.name ? a.id.uuidString < b.id.uuidString : a.name < b.name
         }
-        return changed
     }
 }

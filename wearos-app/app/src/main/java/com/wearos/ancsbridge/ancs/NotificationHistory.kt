@@ -36,6 +36,9 @@ class NotificationHistory(private val capacity: Int = DEFAULT_CAPACITY) {
 
     fun clear() = entries.clear()
 
+    /** Removes one entry by [uid]. Returns true if something was removed. */
+    fun remove(uid: Long): Boolean = entries.removeAll { it.uid == uid }
+
     fun removeApp(appId: String) { entries.removeAll { it.appId == appId } }
 
     companion object {

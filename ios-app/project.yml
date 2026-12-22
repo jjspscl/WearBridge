@@ -6,8 +6,8 @@ options:
 
 settings:
   base:
-    MARKETING_VERSION: "2.0.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "2.1.0"
+    CURRENT_PROJECT_VERSION: "4"
 
 targets:
   AncsBridge:
@@ -70,6 +70,7 @@ targets:
     sources:
       - WatchStatus/WatchStatusWidget.swift
       - AncsBridge/Model/WatchStatusAttributes.swift
+      - AncsBridge/Model/BridgeIntents.swift
     settings:
       base:
         INFOPLIST_FILE: WatchStatus/Info.plist

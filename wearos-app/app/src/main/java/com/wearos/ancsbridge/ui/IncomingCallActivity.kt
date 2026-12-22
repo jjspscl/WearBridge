@@ -238,7 +238,8 @@ fun IncomingCallScreen(
         verticalArrangement = Arrangement.Center
     ) {
         Text(
-            text = appName,
+            text = "Incoming · $appName",
+            maxLines = 1,
             fontSize = 12.sp,
             color = Color.Gray,
             textAlign = TextAlign.Center
@@ -251,21 +252,12 @@ fun IncomingCallScreen(
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
-            maxLines = 2
+            maxLines = 1
         )
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        Text(
-            text = "Incoming Call",
-            fontSize = 12.sp,
-            color = Color.Gray,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        // Answer / Quick Reply / Decline row
+        // Keep both primary targets near the widest part of the round screen.
         Row(
             horizontalArrangement = Arrangement.Center,
             modifier = Modifier.fillMaxWidth(),
@@ -274,7 +266,7 @@ fun IncomingCallScreen(
             // Decline button (red) — Lucide phone-off
             Button(
                 onClick = onDecline,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(56.dp),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFFEF4444)
@@ -283,36 +275,17 @@ fun IncomingCallScreen(
                 Icon(
                     painter = painterResource(id = R.drawable.ic_call_decline),
                     contentDescription = "Decline",
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(26.dp),
                     tint = Color.White
                 )
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
-
-            // Quick reply button (blue) — Lucide message-circle
-            Button(
-                onClick = onQuickReply,
-                modifier = Modifier.size(44.dp),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color(0xFF3B82F6)
-                )
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_chat_reply),
-                    contentDescription = "Quick Reply",
-                    modifier = Modifier.size(20.dp),
-                    tint = Color.White
-                )
-            }
-
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(18.dp))
 
             // Answer button (green) — Lucide phone
             Button(
                 onClick = onAnswer,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(56.dp),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = Color(0xFF22C55E)
@@ -321,10 +294,29 @@ fun IncomingCallScreen(
                 Icon(
                     painter = painterResource(id = R.drawable.ic_call_answer),
                     contentDescription = "Answer",
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(26.dp),
                     tint = Color.White
                 )
             }
+        }
+
+        Spacer(modifier = Modifier.height(2.dp))
+
+        // Secondary target: quick reply, 52dp tall, below the primary pair.
+        Button(
+            onClick = onQuickReply,
+            modifier = Modifier.size(width = 96.dp, height = 52.dp),
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF3B82F6)
+            )
+        ) {
+            Icon(
+                painter = painterResource(id = R.drawable.ic_chat_reply),
+                contentDescription = "Quick Reply",
+                modifier = Modifier.size(20.dp),
+                tint = Color.White
+            )
         }
     }
 }

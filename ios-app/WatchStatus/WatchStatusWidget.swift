@@ -7,6 +7,8 @@ struct WatchStatusBundle: WidgetBundle {
     var body: some Widget {
         WatchStatusWidget()
         WatchStatusLiveActivity()
+        FindControl()
+        CameraControl()
     }
 }
 
@@ -80,8 +82,11 @@ private struct StatusWidgetView: View {
                     Label("WearBridge", systemImage: "applewatch").font(.caption.bold()).foregroundStyle(.teal)
                     Text(status).font(.headline).minimumScaleFactor(0.75)
                     Spacer(minLength: 2)
-                    Text(batteryLabel).font(.title2.bold()).monospacedDigit().minimumScaleFactor(0.75)
-                        .accessibilityLabel("Watch battery \(batteryLabel)")
+                    if let value = entry.snapshot?.charge(at: entry.date) {
+                        Gauge(value: Double(value), in: 0...100) {
+                            Text(batteryLabel).monospacedDigit()
+                        }.tint(.teal).accessibilityLabel("Watch battery").accessibilityValue(batteryLabel)
+                    } else { Text(batteryLabel).font(.headline) }
                     if let sample = entry.snapshot?.batteryDate, batteryLabel != "—" {
                         Text("Battery \(sample, style: .relative) ago").font(.caption2).foregroundStyle(.secondary)
                     }
@@ -109,50 +114,64 @@ private struct StatusWidgetView: View {
     }
 }
 
+struct FindControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "WearBridge.find") {
+            ControlWidgetButton(action: OpenBridgeTool(.find)) {
+                Label("Find Watch", systemImage: "bell")
+            }
+        }.displayName("Find Watch")
+    }
+}
+
+struct CameraControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "WearBridge.camera") {
+            ControlWidgetButton(action: OpenBridgeTool(.camera)) {
+                Label("Camera", systemImage: "camera")
+            }
+        }.displayName("Camera Controls")
+    }
+}
+
 struct WatchStatusLiveActivity: Widget {
-    private let tools = URL(string: "wearbridge://tools")!
+    private typealias Context = ActivityViewContext<WatchStatusAttributes>
+
+    private func destination(_ context: Context) -> URL? {
+        URL(string: context.attributes.purpose == .find ? "wearbridge://find" : "wearbridge://home")
+    }
+
+    private func title(_ context: Context) -> String {
+        if context.isStale || context.attributes.purpose == nil { return "Open WearBridge" }
+        return context.attributes.purpose == .find ? "Finding watch" : "Receiving transfer"
+    }
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: WatchStatusAttributes.self) { context in
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("WearBridge", systemImage: "applewatch")
-                    Spacer()
-                    Text(context.state.status(stale: context.isStale))
-                }.font(.headline)
-                HStack {
-                    battery(context)
-                    Spacer()
-                    if let date = context.state.lastSync {
-                        Text("Last sync \(date, style: .relative) ago")
-                    }
-                }.font(.caption)
-                Label("Camera & Find Watch", systemImage: "camera")
-                    .font(.subheadline.bold()).foregroundStyle(.blue)
-            }.padding().widgetURL(tools)
+            HStack {
+                Text(title(context)).font(.headline)
+                Spacer()
+                indicator(context)
+            }.padding().widgetURL(destination(context))
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) { Text("WearBridge") }
-                DynamicIslandExpandedRegion(.trailing) { battery(context) }
-                DynamicIslandExpandedRegion(.bottom) {
-                    Text(context.state.status(stale: context.isStale))
-                    Link("Camera & Find Watch", destination: tools)
-                }
+                DynamicIslandExpandedRegion(.trailing) { indicator(context) }
+                DynamicIslandExpandedRegion(.bottom) { Text(title(context)) }
             } compactLeading: {
                 Image(systemName: "applewatch")
             } compactTrailing: {
-                battery(context)
+                indicator(context)
             } minimal: {
                 Image(systemName: context.state.connected && !context.isStale ? "applewatch" : "questionmark.circle")
-            }.widgetURL(tools)
+            }.widgetURL(destination(context))
         }
     }
 
-    @ViewBuilder private func battery(_ context: ActivityViewContext<WatchStatusAttributes>) -> some View {
-        if context.state.connected, !context.isStale, let charge = context.state.battery {
-            Text("\(charge)%")
-        } else {
-            Text("—")
-        }
+    @ViewBuilder private func indicator(_ context: Context) -> some View {
+        if !context.isStale, context.attributes.purpose == .find, let end = context.attributes.deadline {
+            Text(timerInterval: end.addingTimeInterval(-30)...end, countsDown: true)
+                .monospacedDigit().frame(width: 48)
+        } else { Image(systemName: context.isStale ? "clock" : "arrow.down.circle") }
     }
 }

@@ -117,7 +117,7 @@ fun ActiveCallScreen(
     ) {
         Text(
             text = callerName.ifBlank { "Call" },
-            fontSize = 16.sp,
+            fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
             maxLines = 2,
@@ -128,23 +128,24 @@ fun ActiveCallScreen(
 
         Text(
             text = "On iPhone",
-            fontSize = 12.sp,
+            fontSize = 13.sp,
             color = Color(0xFF22C55E),
             textAlign = TextAlign.Center
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
+        // 64dp hang-up target, centred for round faces.
         Button(
             onClick = onEndCall,
-            modifier = Modifier.size(56.dp),
+            modifier = Modifier.size(64.dp),
             shape = CircleShape,
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))
         ) {
             Icon(
                 painter = painterResource(id = R.drawable.ic_call_decline),
                 contentDescription = endLabel,
-                modifier = Modifier.size(26.dp),
+                modifier = Modifier.size(28.dp),
                 tint = Color.White
             )
         }

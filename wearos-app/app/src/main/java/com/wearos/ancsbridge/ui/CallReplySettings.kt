@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
@@ -29,7 +30,15 @@ import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
 import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.SwipeToReveal
+import androidx.wear.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.VerticalAlignTop
 import androidx.wear.compose.material3.Text
+import kotlinx.coroutines.delay
+
+private const val UNDO_WINDOW_MS = 5_000L
 
 /**
  * Pure validation rules for local decline-call replies. No Android dependencies.
@@ -56,6 +65,15 @@ internal object CallReplyPolicy {
     fun canAdd(existing: List<String>, input: String): Boolean {
         val normalized = normalize(input) ?: return false
         return existing.size < MAX_REPLIES && normalized !in existing
+    }
+
+    /**
+     * Returns [replies] without the entry at [index]. No-op when [index] is out of range
+     * or when only one reply remains, so the list is never empty.
+     */
+    fun removing(replies: List<String>, index: Int): List<String> {
+        if (replies.size <= 1 || index !in replies.indices) return replies
+        return replies.filterIndexed { i, _ -> i != index }
     }
 
     fun byteLength(s: String): Int = s.toByteArray(Charsets.UTF_8).size
@@ -117,6 +135,15 @@ fun CallReplySettings(onBack: () -> Unit) {
     var draft by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var confirmReset by remember { mutableStateOf(false) }
+    var undoSnapshot by remember { mutableStateOf<List<String>?>(null) }
+
+    // Undo window: a move/delete can be reverted for UNDO_WINDOW_MS, then expires.
+    LaunchedEffect(undoSnapshot) {
+        if (undoSnapshot != null) {
+            delay(UNDO_WINDOW_MS)
+            undoSnapshot = null
+        }
+    }
 
     fun persist() {
         store.save(replies.toList())
@@ -147,6 +174,7 @@ fun CallReplySettings(onBack: () -> Unit) {
             replies[target] = normalized
         }
         persist()
+        undoSnapshot = null
         editIndex = null
         error = null
     }
@@ -217,8 +245,10 @@ fun CallReplySettings(onBack: () -> Unit) {
             if (editing > 0) {
                 item {
                     FilledTonalButton(onClick = {
+                        val before = replies.toList()
                         replies.add(0, replies.removeAt(editing))
                         persist()
+                        undoSnapshot = before
                         editIndex = null
                     }, enabled = draft == replies[editing]) { Text("Move to top") }
                 }
@@ -226,22 +256,56 @@ fun CallReplySettings(onBack: () -> Unit) {
             if (editing >= 0 && replies.size > 1) {
                 item {
                     Button(onClick = {
-                        replies.removeAt(editing)
+                        val before = replies.toList()
+                        val next = CallReplyPolicy.removing(replies.toList(), editing)
+                        replies.clear()
+                        replies.addAll(next)
                         persist()
+                        undoSnapshot = before
                         editIndex = null
                     }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7F1D1D))) { Text("Delete reply") }
                 }
             }
         } else {
             item { Text("Tap a reply to edit it on this watch.", fontSize = 12.sp, textAlign = TextAlign.Center) }
-            items(replies.size) { index ->
-                val reply = replies[index]
-                FilledTonalButton(onClick = {
-                    draft = reply
-                    error = null
-                    confirmReset = false
-                    editIndex = index
-                }, modifier = Modifier.fillMaxWidth(0.95f)) { Text(reply, fontSize = 12.sp) }
+            undoSnapshot?.let { snapshot ->
+                item {
+                    FilledTonalButton(onClick = {
+                        replies.clear()
+                        replies.addAll(snapshot)
+                        persist()
+                        undoSnapshot = null
+                    }, modifier = Modifier.fillMaxWidth(0.7f)) { Text("Undo", fontSize = 12.sp) }
+                }
+            }
+            val displayed = replies.toList()
+            items(displayed.size, key = { displayed[it] }) { index ->
+                val reply = displayed[index]
+                val row: @Composable () -> Unit = {
+                    FilledTonalButton(onClick = {
+                        draft = reply
+                        error = null
+                        confirmReset = false
+                        editIndex = index
+                    }, modifier = Modifier.fillMaxWidth(0.95f)) { Text(reply) }
+                }
+                fun change(move: Boolean) {
+                    if (replies == displayed && editIndex == null && replies.size > 1) {
+                        undoSnapshot = displayed
+                        replies.removeAt(index)
+                        if (move) replies.add(0, reply)
+                        persist()
+                    }
+                }
+                if (displayed.size == 1) row() else SwipeToReveal(
+                    primaryAction = {
+                        PrimaryActionButton({ change(false) }, { Icon(Icons.Rounded.Delete, "Delete") }, { Text("Delete") })
+                    },
+                    onSwipePrimaryAction = { change(false) },
+                    secondaryAction = if (index == 0) null else ({
+                        SecondaryActionButton({ change(true) }, { Icon(Icons.Rounded.VerticalAlignTop, "Move to top") })
+                    })
+                ) { row() }
             }
         }
 
@@ -284,6 +348,7 @@ fun CallReplySettings(onBack: () -> Unit) {
                                     store.reset()
                                     replies.clear()
                                     replies.addAll(store.load())
+                                    undoSnapshot = null
                                     confirmReset = false
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum BridgeDestination: String {
-    case home, tools, camera, find
+    case home, tools, camera, find, watches
 
     init?(url: URL) {
         guard let host = url.host, url.absoluteString == "wearbridge://\(host)" else { return nil }
@@ -11,37 +11,82 @@ enum BridgeDestination: String {
 
 struct ContentView: View {
     @EnvironmentObject var viewModel: BLEViewModel
-    @State private var tab = 0
+    private enum SectionTab { case home, health, tools, settings }
+    @State private var tab = SectionTab.home
+    @State private var watches = false
+    @ObservedObject private var launch = BridgeLaunch.shared
     @State private var toolsFocus: BridgeDestination = .tools
     @State private var navigationRequest = UUID()
 
     var body: some View {
         TabView(selection: $tab) {
-            StatusView(selected: tab == 0)
-                .tabItem {
-                    Label("Home", systemImage: "house")
-                }.tag(0)
-
-            HealthDashboard(directory: viewModel.peripheralManager.directory,
-                            health: viewModel.peripheralManager.healthSyncManager, selected: tab == 3)
-                .tabItem { Label("Health", systemImage: "heart") }.tag(3)
-
-            ToolsView(tools: viewModel.peripheralManager.tools, focus: toolsFocus, navigationRequest: navigationRequest)
-                .tabItem { Label("Tools", systemImage: "camera") }.tag(1)
-
-            SettingsView()
-                .tabItem {
-                    Label("Settings", systemImage: "gearshape")
-                }.tag(2)
-        }.onOpenURL { url in
-            // Deep links only navigate. Ringing and photography require user intent.
-            guard let destination = BridgeDestination(url: url) else { return }
-            if destination == .home { tab = 0 }
-            else {
-                toolsFocus = destination
-                navigationRequest = UUID()
-                tab = 1
+            Tab("Home", systemImage: "house", value: SectionTab.home) {
+                StatusView(selected: tab == .home)
             }
+            Tab("Health", systemImage: "heart", value: SectionTab.health) {
+                HealthDashboard(directory: viewModel.peripheralManager.directory,
+                                health: viewModel.peripheralManager.healthSyncManager, selected: tab == .health)
+            }
+            Tab("Tools", systemImage: "wrench.and.screwdriver", value: SectionTab.tools) {
+                ToolsView(tools: viewModel.peripheralManager.tools, focus: toolsFocus, navigationRequest: navigationRequest)
+            }
+            Tab("Settings", systemImage: "gearshape", value: SectionTab.settings) { SettingsView() }
+        }
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .tabViewBottomAccessory {
+            WatchAccessory(manager: viewModel.peripheralManager, health: viewModel.peripheralManager.healthSyncManager) {
+                watches = true
+            }
+        }
+        .sheet(isPresented: $watches) {
+            NavigationStack {
+                WatchManagementView(manager: viewModel.peripheralManager)
+                    .toolbar { Button("Done") { watches = false } }
+            }
+        }
+        .onOpenURL { if let destination = BridgeDestination(url: $0) { navigate(destination) } }
+        .onChange(of: launch.pending, initial: true) { _, target in
+            guard let target else { return }
+            launch.pending = nil
+            navigate(target == .camera ? .camera : .find)
+        }
+    }
+
+    private func navigate(_ destination: BridgeDestination) {
+        watches = destination == .watches
+        switch destination {
+        case .home: tab = .home
+        case .watches: break
+        default:
+            toolsFocus = destination
+            navigationRequest = UUID()
+            tab = .tools
+        }
+    }
+}
+
+private struct WatchAccessory: View {
+    @ObservedObject var manager: PeripheralManager
+    @ObservedObject var health: HealthSyncManager
+    let open: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { tick in
+            Button(action: open) {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Label("Watches", systemImage: "clock")
+                        if let value = health.lastBatteryPercent, let date = health.lastBatteryDate,
+                           (0..<1800).contains(tick.date.timeIntervalSince(date)) {
+                            Text("\(value)%").monospacedDigit()
+                        }
+                        if let saved = health.lastSync {
+                            Text("Saved \(saved, style: .relative) ago").foregroundStyle(.secondary)
+                        }
+                    }.fixedSize()
+                    Image(systemName: "clock").accessibilityLabel("Watches")
+                }.frame(maxWidth: .infinity, minHeight: 44)
+            }.buttonStyle(.plain)
         }
     }
 }

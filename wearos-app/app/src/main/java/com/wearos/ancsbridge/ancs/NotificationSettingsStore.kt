@@ -18,7 +18,19 @@ data class NotificationSettingsState(
     val haptics: Map<String, AppHaptic> = emptyMap(),
     val grouped: Boolean = false,
     val quietHours: QuietHours = QuietHours()
-)
+) {
+    /**
+     * Returns a copy without per-app settings for [appId]: mode, favorite, timed mute and haptic.
+     * Known-app entry is removed too. History is left unchanged.
+     */
+    fun resetApp(appId: String): NotificationSettingsState = copy(
+        modes = modes - appId,
+        knownApps = knownApps - appId,
+        favorites = favorites - appId,
+        mutedUntil = mutedUntil - appId,
+        haptics = haptics - appId
+    )
+}
 
 /**
  * Only app identifiers and preferences persist. Display names and history stay in memory.
@@ -169,6 +181,31 @@ object NotificationSettingsStore {
             notifications?.let { AncsService.clearPreviews(it) }
         }
         prefs?.edit()?.putBoolean(KEY_HIDE_PREVIEW, hide)?.apply()
+        publishLocked()
+    }
+
+    /** Removes per-app settings (mode, favorite, mute, haptic, name) and keeps history. */
+    @Synchronized
+    fun resetApp(appId: String) {
+        modes.remove(appId)
+        knownApps.remove(appId)
+        favorites.remove(appId)
+        mutedUntil.remove(appId)
+        haptics.remove(appId)
+        prefs?.edit()
+            ?.remove(MODE_PREFIX + appId)
+            ?.remove(HAPTIC_PREFIX + appId)
+            ?.remove(MUTE_PREFIX + appId)
+            ?.putStringSet("favorites", favorites.toSet())
+            ?.apply()
+        publishLocked()
+    }
+
+    /** Removes one history row by [uid] from the in-memory session list only. */
+    @Synchronized
+    fun removeHistoryEntry(uid: Long, timeMs: Long) {
+        if (history.snapshot().none { it.uid == uid && it.timeMs == timeMs }) return
+        if (!history.remove(uid)) return
         publishLocked()
     }
 

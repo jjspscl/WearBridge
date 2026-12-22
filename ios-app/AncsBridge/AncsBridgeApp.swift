@@ -1,4 +1,14 @@
 import SwiftUI
+import AppIntents
+
+struct WearBridgeShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: OpenBridgeTool(.find), phrases: ["Find my watch with \(.applicationName)"],
+                    shortTitle: "Open Find Watch", systemImageName: "bell")
+        AppShortcut(intent: OpenBridgeTool(.camera), phrases: ["Open \(.applicationName) camera"],
+                    shortTitle: "Open Camera Controls", systemImageName: "camera")
+    }
+}
 
 @main
 struct AncsBridgeApp: App {

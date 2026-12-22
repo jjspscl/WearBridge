@@ -6,6 +6,7 @@ struct HealthDashboard: View {
     @ObservedObject var directory: WatchDirectory
     let health: HealthSyncManager
     let selected: Bool
+    @State private var historyRefresh = UUID()
     @Environment(\.scenePhase) private var scene
 
     var body: some View {
@@ -13,7 +14,8 @@ struct HealthDashboard: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     if let watch = directory.selected, let nonce = watch.nonce {
-                        InstallationHistory(directory: directory, watch: watch, nonce: nonce, health: health, selected: selected)
+                        InstallationHistory(directory: directory, watch: watch, nonce: nonce, health: health,
+                                            selected: selected, refresh: $historyRefresh)
                     } else {
                         ContentUnavailableView("Waiting for a watch", systemImage: "applewatch",
                             description: Text("Select a watch on Home and reconnect it to link its health history."))
@@ -26,6 +28,7 @@ struct HealthDashboard: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Health")
+            .refreshable { health.refreshAuthorization(); historyRefresh = UUID() }
             .privacySensitive()
         }
         // A change of watch or reinstall must also dismiss any open detail page.
@@ -49,12 +52,12 @@ private struct InstallationHistory: View {
     @State private var range = HistoryRange.week
     @State private var metric = HistoryMetric.steps
     @State private var snapshot: HistorySnapshot?
-    @State private var refresh = UUID()
+    @Binding var refresh: UUID
     @State private var loading = false
     @State private var failed = false
     @State private var loadedSave: Date?
     @State private var needsRefresh = false
-
+    @State private var selectedDate: Date?
     private struct Request: Equatable {
         let range: HistoryRange
         let refresh: UUID
@@ -93,6 +96,8 @@ private struct InstallationHistory: View {
             snapshot = nil
             refresh = UUID()
         }
+        .onChange(of: metric) { _, _ in selectedDate = nil }
+        .onChange(of: range) { _, _ in selectedDate = nil }
         // Schedule at most one follow-up per burst. A continuous stream of
         // successful saves cannot cancel a running query or postpone it forever.
         .onReceive(health.$lastSync.removeDuplicates()) { saved in
@@ -163,6 +168,9 @@ private struct InstallationHistory: View {
         let monthly = data.range == .year
         let values = buckets.compactMap(\.value)
         let axisEnd = Calendar.current.dateInterval(of: monthly ? .month : .day, for: data.interval.end)?.end ?? data.interval.end
+        let picked = selectedDate.flatMap { date in
+            buckets.first { Calendar.current.isDate($0.date, equalTo: date, toGranularity: monthly ? .month : .day) }
+        }
         return VStack(alignment: .leading, spacing: 12) {
             Picker("Metric", selection: $metric) {
                 ForEach(HistorySnapshot.chartMetrics, id: \.self) { Text($0.label).tag($0) }
@@ -171,18 +179,27 @@ private struct InstallationHistory: View {
                 Text(empty(metric, data)).foregroundStyle(.secondary)
             } else {
                 Text("\(monthly ? "Monthly" : "Daily") totals · \(metric.unit)").font(.subheadline.bold())
+                if let picked, let value = picked.value {
+                    Text("\(period(picked.date, monthly: monthly)): \(metric.format(value))")
+                        .font(.subheadline.monospacedDigit())
+                } else {
+                    Text("Drag across the chart to read a value.").font(.caption).foregroundStyle(.secondary)
+                }
                 Chart(buckets) { bucket in
                     if let value = bucket.value {
                         BarMark(x: .value("Period", bucket.date, unit: monthly ? .month : .day),
                                 y: .value(metric.unit, value))
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(picked?.id == bucket.id ? Color.teal : Color.teal.opacity(0.55))
                             .accessibilityLabel(period(bucket.date, monthly: monthly))
                             .accessibilityValue(metric.format(value))
                     }
                 }
+                .chartXSelection(value: $selectedDate)
                 .chartXScale(domain: data.interval.start...axisEnd)
                 .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) }
                 .frame(height: 170)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("\(metric.label) chart. Drag to read values, or use the list below.")
                 Text("\(metric.format(values.reduce(0, +))) across \(values.count) of \(buckets.count) \(monthly ? "months" : "days") with data. The current period is incomplete.")
                     .font(.footnote).foregroundStyle(.secondary)
                 DisclosureGroup("Show values") {

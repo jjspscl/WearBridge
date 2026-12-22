@@ -10,7 +10,13 @@ final class WatchDirectory: ObservableObject {
         var nonce: UInt32?
         var liveCalls = false
         var goals: [String: Int]?
-        var title: String { "Watch \(number)" }
+        /// Local display name only. Never sent over BLE.
+        var nickname: String?
+        var lastConnected: Date?
+        var title: String {
+            if let nickname, !nickname.isEmpty { return nickname }
+            return "Watch \(number)"
+        }
     }
 
     private struct State: Codable {
@@ -47,6 +53,35 @@ final class WatchDirectory: ObservableObject {
 
     func allows(_ peer: UUID) -> Bool { selected?.id == peer }
     func nonce(for peer: UUID) -> UInt32? { watches.first { $0.id == peer }?.nonce }
+
+    /// Sets or clears the local nickname (max 24 characters, trimmed).
+    func rename(_ peer: UUID, to name: String) {
+        guard let index = watches.firstIndex(where: { $0.id == peer }) else { return }
+        let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(24))
+        let next = trimmed.isEmpty ? nil : trimmed
+        guard watches[index].nickname != next else { return }
+        var updated = state
+        updated.watches[index].nickname = next
+        save(updated)
+    }
+
+    /// Saved watches not connected for 30 days and not subscribed. Watches without a recorded time are never flagged.
+    func unusedIDs(now: Date, online: Set<UUID>) -> Set<UUID> {
+        Set(watches.compactMap { watch -> UUID? in
+            guard !online.contains(watch.id), !allows(watch.id), let last = watch.lastConnected,
+                  now.timeIntervalSince(last) > 30 * 86_400 else { return nil }
+            return watch.id
+        })
+    }
+
+    /// Records the last successful bridge handshake for a watch.
+    func markConnected(_ peer: UUID, at date: Date) {
+        guard let index = watches.firstIndex(where: { $0.id == peer }) else { return }
+        if let last = watches[index].lastConnected, (0..<3600).contains(date.timeIntervalSince(last)) { return }
+        var next = state
+        next.watches[index].lastConnected = date
+        save(next)
+    }
 
     func setLiveCalls(_ enabled: Bool) {
         guard let index = watches.firstIndex(where: { $0.id == active }) else { return }
@@ -125,7 +160,6 @@ class SettingsStore: ObservableObject {
 
     private enum Keys {
         static let autoAdvertise = "autoAdvertise"
-        static let pairedDevices = "pairedDevices"
         static let installCaches = "healthInstallCaches"
         static let selectedInstallNonce = "healthSelectedInstallNonce"
     }
@@ -196,6 +230,9 @@ class SettingsStore: ObservableObject {
         defaults.set(data, forKey: "unassignedHealthInstallCaches")
         forgetInstalls(unknown)
     }
+
+    /// Legacy triggers or app lists still lack a verified watch owner.
+    var hasUnassignedCaches: Bool { defaults.object(forKey: "unassignedHealthInstallCaches") != nil }
 
     func clearUnassignedCaches() {
         for key in ["unassignedHealthInstallCaches", "remoteTriggers", "watchApps", "watchAppsFetchedAt"] {
@@ -277,33 +314,6 @@ class SettingsStore: ObservableObject {
         }
     }
 
-    func savePairedDevice(_ device: PairedDevice) {
-        var devices = loadPairedDevices()
-        if let index = devices.firstIndex(where: { $0.id == device.id }) {
-            devices[index] = device
-        } else {
-            devices.append(device)
-        }
-        if let data = try? JSONEncoder().encode(devices) {
-            defaults.set(data, forKey: Keys.pairedDevices)
-        }
-    }
-
-    func loadPairedDevices() -> [PairedDevice] {
-        guard let data = defaults.data(forKey: Keys.pairedDevices),
-              let devices = try? JSONDecoder().decode([PairedDevice].self, from: data) else {
-            return []
-        }
-        return devices
-    }
-
-    func removePairedDevice(id: String) {
-        var devices = loadPairedDevices()
-        devices.removeAll { $0.id == id }
-        if let data = try? JSONEncoder().encode(devices) {
-            defaults.set(data, forKey: Keys.pairedDevices)
-        }
-    }
 }
 
 private extension UserDefaults {

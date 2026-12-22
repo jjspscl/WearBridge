@@ -15,6 +15,12 @@ import androidx.wear.protolayout.TimelineBuilders
 import androidx.wear.tiles.RequestBuilders
 import androidx.wear.tiles.TileBuilders
 import androidx.wear.tiles.TileService
+import androidx.wear.tiles.Material3TileService
+import androidx.wear.protolayout.material3.MaterialScope
+import androidx.wear.protolayout.material3.primaryLayout
+import androidx.wear.protolayout.material3.text
+import androidx.wear.protolayout.material3.textEdgeButton
+import androidx.wear.protolayout.types.layoutString
 import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -75,17 +81,7 @@ abstract class ToolsPageTileService(
     private val page: String,
     private val title: String,
     private val subtitle: String,
-) : TileService() {
-
-    override fun onTileRequest(
-        requestParams: RequestBuilders.TileRequest
-    ): ListenableFuture<TileBuilders.Tile> = Futures.immediateFuture(buildTile())
-
-    override fun onTileResourcesRequest(
-        requestParams: RequestBuilders.ResourcesRequest
-    ): ListenableFuture<ResourceBuilders.Resources> = Futures.immediateFuture(
-        ResourceBuilders.Resources.Builder().setVersion(RESOURCES_VERSION).build()
-    )
+) : Material3TileService() {
 
     /** Content rows shown inside the tappable tile. */
     protected open fun rows(): List<LayoutElementBuilders.LayoutElement> = listOf(
@@ -97,14 +93,14 @@ abstract class ToolsPageTileService(
     /** Freshness in milliseconds; null keeps the tile static. */
     protected open fun freshnessMillis(): Long? = null
 
-    private fun buildTile(): TileBuilders.Tile {
-        val root = tileRoot(this, page, rows())
+    override suspend fun MaterialScope.tileResponse(requestParams: RequestBuilders.TileRequest): TileBuilders.Tile {
+        val root = tileRoot(this@ToolsPageTileService, page, rows())
         val freshness = freshnessMillis()
         val timeline = if (freshness == null) singleEntry(root) else {
             // Wear OS can defer a refresh. Expire the numbers independently of
             // the refresh request and retain a working status shortcut.
             val now = System.currentTimeMillis()
-            val fallback = tileRoot(this, page, listOf(
+            val fallback = tileRoot(this@ToolsPageTileService, page, listOf(
                 tileText("Status out of date", 16f, bold = true), tileSpacer(6f), tileText("Tap to check", 13f)
             ))
             TimelineBuilders.Timeline.Builder()
@@ -124,7 +120,7 @@ abstract class ToolsPageTileService(
     }
 
     companion object {
-        internal const val RESOURCES_VERSION = "3"
+        internal const val RESOURCES_VERSION = "4"
         internal const val BACKGROUND_ARGB = 0xFF1E6E5C.toInt()
         internal const val TEXT_ARGB = 0xFFFFFFFF.toInt()
         internal const val SUBTEXT_ARGB = 0xCCFFFFFF.toInt()
@@ -135,14 +131,14 @@ abstract class ToolsPageTileService(
 class CameraTileService : ToolsPageTileService(
     page = ToolsPages.PAGE_CAMERA,
     title = "Camera",
-    subtitle = "Tap to open",
+    subtitle = "Remote shutter",
 )
 
 /** Opens the find-phone page in MainActivity. */
 class FindPhoneTileService : ToolsPageTileService(
     page = ToolsPages.PAGE_FIND,
     title = "Find phone",
-    subtitle = "Tap to open",
+    subtitle = "Ring controls",
 )
 
 /** Shows local watch battery and bridge link with the time it was checked. */
@@ -267,7 +263,7 @@ private fun tileText(
 private fun tileSpacer(dp: Float): LayoutElementBuilders.LayoutElement =
     LayoutElementBuilders.Spacer.Builder().setHeight(DimensionBuilders.dp(dp)).build()
 
-private fun tileRoot(
+private fun MaterialScope.tileRoot(
     context: Context,
     page: String,
     rows: List<LayoutElementBuilders.LayoutElement>,
@@ -284,29 +280,14 @@ private fun tileRoot(
         .setId("tools_$page")
         .setOnClick(ActionBuilders.LaunchAction.Builder().setAndroidActivity(activity).build())
         .build()
-    val modifiers = ModifiersBuilders.Modifiers.Builder()
-        .setClickable(clickable)
-        .setBackground(
-            ModifiersBuilders.Background.Builder()
-                .setColor(ColorBuilders.argb(ToolsPageTileService.BACKGROUND_ARGB))
-                .setCorner(
-                    ModifiersBuilders.Corner.Builder().setRadius(DimensionBuilders.dp(28f)).build()
-                )
-                .build()
-        )
-        .setPadding(ModifiersBuilders.Padding.Builder().setAll(DimensionBuilders.dp(12f)).build())
-        .build()
     val column = LayoutElementBuilders.Column.Builder()
         .setHorizontalAlignment(LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER)
     rows.forEach { column.addContent(it) }
-    return LayoutElementBuilders.Box.Builder()
-        .setWidth(DimensionBuilders.expand())
-        .setHeight(DimensionBuilders.expand())
-        .setHorizontalAlignment(LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER)
-        .setVerticalAlignment(LayoutElementBuilders.VERTICAL_ALIGN_CENTER)
-        .setModifiers(modifiers)
-        .addContent(column.build())
-        .build()
+    return primaryLayout(
+        mainSlot = { column.build() },
+        bottomSlot = { textEdgeButton(onClick = clickable) { text("Open".layoutString) } },
+        onClick = clickable
+    )
 }
 
 private fun singleEntry(root: LayoutElementBuilders.LayoutElement): TimelineBuilders.Timeline =

@@ -28,13 +28,79 @@ final class AncsBridgeTests: XCTestCase {
 
     func testDiscoveryRestoresOfflineListWithoutRewriting() {
         let id = UUID()
-        var list = WatchDiscovery(saved: [PersistedWatch(id: id.uuidString, name: "Saved")])
-        XCTAssertFalse(list.merge([:]))
+        let now = Date(timeIntervalSince1970: 200_000)
+        var list = WatchDiscovery(saved: [PersistedWatch(id: id.uuidString, name: "Saved", lastSeen: now)])
+        XCTAssertFalse(list.merge([:], now: now))
         XCTAssertEqual(list.rows, [DiscoveredWatch(id: id, name: "Saved", isConnected: false)])
-        XCTAssertFalse(list.merge([id: "Saved"]))
+        XCTAssertFalse(list.merge([id: "Saved"], now: now.addingTimeInterval(60)))
         XCTAssertEqual(list.rows, [DiscoveredWatch(id: id, name: "Saved", isConnected: true)])
-        XCTAssertFalse(list.merge([id: "", UUID(): ""]))
+        XCTAssertFalse(list.merge([id: "", UUID(): ""], now: now.addingTimeInterval(120)))
         XCTAssertEqual(list.rows, [DiscoveredWatch(id: id, name: "Saved", isConnected: true)])
+    }
+
+    func testLastSeenUpdatesAtMostOncePerDay() {
+        let id = UUID()
+        let t0 = Date(timeIntervalSince1970: 300_000)
+        var list = WatchDiscovery(saved: [])
+        XCTAssertTrue(list.merge([id: "Pixel Watch"], now: t0))
+        XCTAssertEqual(list.saved.first?.lastSeen, t0)
+        XCTAssertFalse(list.merge([id: "Pixel Watch"], now: t0.addingTimeInterval(3_600)))
+        XCTAssertFalse(list.merge([id: "Pixel Watch"], now: t0.addingTimeInterval(86_399)))
+        XCTAssertEqual(list.saved.first?.lastSeen, t0)
+        XCTAssertTrue(list.merge([id: "Pixel Watch"], now: t0.addingTimeInterval(86_400)))
+        XCTAssertEqual(list.saved.first?.lastSeen, t0.addingTimeInterval(86_400))
+    }
+
+    func testOfflineWatchLastSeenIsNotRefreshed() {
+        let id = UUID()
+        let t0 = Date(timeIntervalSince1970: 400_000)
+        var list = WatchDiscovery(saved: [PersistedWatch(id: id.uuidString, name: "Saved", lastSeen: t0)])
+        XCTAssertFalse(list.merge([:], now: t0.addingTimeInterval(2 * 86_400)))
+        XCTAssertEqual(list.saved.first?.lastSeen, t0)
+    }
+
+    func testPriorPersistedDataWithoutLastSeenStillDecodes() throws {
+        let id = UUID()
+        let json = Data("[{\"id\":\"\(id.uuidString)\",\"name\":\"Saved\"}]".utf8)
+        let decoded = try JSONDecoder().decode([PersistedWatch].self, from: json)
+        XCTAssertEqual(decoded, [PersistedWatch(id: id.uuidString, name: "Saved")])
+        XCTAssertNil(decoded.first?.lastSeen)
+        var list = WatchDiscovery(saved: decoded)
+        XCTAssertTrue(list.merge([id: "Saved"], now: Date(timeIntervalSince1970: 500_000)))
+        XCTAssertNotNil(list.saved.first?.lastSeen)
+    }
+
+    func testForgetOfflineRemovesOnlyListedOfflineWatches() {
+        let online = UUID(), offline = UUID(), other = UUID()
+        var list = WatchDiscovery(saved: [])
+        XCTAssertTrue(list.merge([online: "Pixel Watch", offline: "Galaxy Watch", other: "Ticwatch"]))
+        XCTAssertFalse(list.merge([online: "Pixel Watch", other: "Ticwatch"]), "Link changes alone require no persistence")
+
+        XCTAssertTrue(list.forgetOffline([offline, online]))
+
+        XCTAssertEqual(Set(list.saved.map(\.id)), [online.uuidString, other.uuidString])
+        XCTAssertEqual(list.rows.map(\.id).sorted { $0.uuidString < $1.uuidString },
+                       [online, other].sorted { $0.uuidString < $1.uuidString })
+        XCTAssertFalse(list.rows.contains { $0.id == offline })
+    }
+
+    func testForgetOfflineWithNothingToRemoveReturnsFalse() {
+        let id = UUID()
+        var list = WatchDiscovery(saved: [PersistedWatch(id: id.uuidString, name: "Saved")])
+        XCTAssertFalse(list.forgetOffline([UUID()]))
+        XCTAssertFalse(list.forgetOffline([]))
+        XCTAssertEqual(list.saved.map(\.id), [id.uuidString])
+    }
+
+    func testCleanupExcludesReconnectedWatchAndUnknownAge() {
+        let old = UUID(), online = UUID(), legacy = UUID()
+        let now = Date(timeIntervalSince1970: 5_000_000)
+        var list = WatchDiscovery(saved: [.init(id: legacy.uuidString, name: "Legacy")])
+        XCTAssertTrue(list.merge([old: "Galaxy Watch", online: "Pixel Watch"], now: now.addingTimeInterval(-31 * 86400)))
+        XCTAssertTrue(list.merge([online: "Pixel Watch"], now: now))
+        XCTAssertEqual(list.unusedIDs(now: now), [old])
+        XCTAssertTrue(list.merge([old: "Galaxy Watch"], now: now))
+        XCTAssertFalse(list.forgetOffline([old]))
     }
 
     func testSubscriptionNeedsRecentHandshakeToShowConnected() {
@@ -382,6 +448,95 @@ final class WatchDirectoryTests: XCTestCase {
         XCTAssertTrue(fresh.watches.isEmpty)
         XCTAssertFalse(fresh.allows(peerC))
     }
+
+    // MARK: nickname and last connected
+
+    func testRenameSetsNicknameAndKeepsSlotIdentity() {
+        let directory = WatchDirectory(defaults: defaults)
+        directory.select(peerA)
+        directory.select(peerB)
+
+        directory.rename(peerA, to: "Synthetic wrist")
+
+        let renamed = directory.watches.first { $0.id == peerA }
+        XCTAssertEqual(renamed?.nickname, "Synthetic wrist")
+        XCTAssertEqual(renamed?.number, 1)
+        XCTAssertEqual(renamed?.title, "Synthetic wrist")
+        XCTAssertNil(directory.watches.first { $0.id == peerB }?.nickname)
+        XCTAssertEqual(directory.active, peerB)
+    }
+
+    func testRenameTrimsAndLimitsTo24Characters() {
+        let directory = WatchDirectory(defaults: defaults)
+        directory.select(peerA)
+
+        directory.rename(peerA, to: "  \(String(repeating: "a", count: 24))  ")
+        XCTAssertEqual(directory.watches.first?.nickname, String(repeating: "a", count: 24))
+
+        directory.rename(peerA, to: String(repeating: "b", count: 30))
+        XCTAssertEqual(directory.watches.first?.nickname, String(repeating: "b", count: 24))
+
+        directory.rename(peerA, to: "é")
+        XCTAssertEqual(directory.watches.first?.nickname, "é")
+    }
+
+    func testRenameRestoresAfterRelaunch() {
+        WatchDirectory(defaults: defaults).select(peerA)
+        WatchDirectory(defaults: defaults).rename(peerA, to: "Synthetic")
+
+        let restored = WatchDirectory(defaults: defaults)
+
+        XCTAssertEqual(restored.watches.first { $0.id == peerA }?.nickname, "Synthetic")
+    }
+
+    func testRenameUnknownPeerIsNoOp() {
+        let directory = WatchDirectory(defaults: defaults)
+        directory.select(peerA)
+        let before = directory.watches
+
+        directory.rename(peerC, to: "Synthetic")
+
+        XCTAssertEqual(directory.watches, before)
+    }
+
+    func testMarkConnectedRecordsDateAndPersists() {
+        let directory = WatchDirectory(defaults: defaults)
+        directory.select(peerA)
+        let when = Date(timeIntervalSince1970: 600_000)
+
+        directory.markConnected(peerA, at: when)
+
+        XCTAssertEqual(directory.watches.first?.lastConnected, when)
+        XCTAssertNil(directory.watches.first?.nickname)
+        XCTAssertEqual(WatchDirectory(defaults: defaults).watches.first?.lastConnected, when)
+    }
+
+    func testMarkConnectedUnknownPeerIsNoOp() {
+        let directory = WatchDirectory(defaults: defaults)
+        directory.select(peerA)
+
+        directory.markConnected(peerC, at: Date(timeIntervalSince1970: 1))
+
+        XCTAssertNil(directory.watches.first { $0.id == peerA }?.lastConnected)
+        XCTAssertEqual(ids(directory), [peerA])
+    }
+
+    func testPriorDirectoryDataWithoutNewFieldsStillRestores() {
+        let json = """
+        {"watches":[{"id":"\(peerA.uuidString)","number":1,"liveCalls":true}],\
+        "active":"\(peerA.uuidString)","nextNumber":2,"owners":{}}
+        """
+        defaults.set(Data(json.utf8), forKey: "bridge.watchDirectory.v1")
+
+        let restored = WatchDirectory(defaults: defaults)
+
+        XCTAssertEqual(restored.active, peerA)
+        XCTAssertEqual(restored.watches.map(\.id), [peerA])
+        XCTAssertEqual(restored.watches.first?.number, 1)
+        XCTAssertEqual(restored.watches.first?.liveCalls, true)
+        XCTAssertNil(restored.watches.first?.nickname)
+        XCTAssertNil(restored.watches.first?.lastConnected)
+    }
 }
 
 /// Widget snapshot and deep-link contract. All values are synthetic.
@@ -529,6 +684,7 @@ final class BridgeDestinationTests: XCTestCase {
         XCTAssertEqual(BridgeDestination(url: try XCTUnwrap(URL(string: "wearbridge://tools"))), .tools)
         XCTAssertEqual(BridgeDestination(url: try XCTUnwrap(URL(string: "wearbridge://camera"))), .camera)
         XCTAssertEqual(BridgeDestination(url: try XCTUnwrap(URL(string: "wearbridge://find"))), .find)
+        XCTAssertEqual(BridgeDestination(url: try XCTUnwrap(URL(string: "wearbridge://watches"))), .watches)
     }
 
     func testRejectsUnknownNames() throws {

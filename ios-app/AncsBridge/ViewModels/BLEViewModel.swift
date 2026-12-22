@@ -46,7 +46,6 @@ class BLEViewModel: ObservableObject {
     let peripheralManager = PeripheralManager()
 
     private var cancellables = Set<AnyCancellable>()
-    @Published private(set) var liveStatusError: String?
 
     // MARK: Opt-in local alerts
 
@@ -70,17 +69,7 @@ class BLEViewModel: ObservableObject {
     private var publishedWidget: BridgeWidgetSnapshot?
 
     private typealias Status = Activity<WatchStatusAttributes>
-    private var status: Status? { Status.activities.first }
-    var showingStatus: Bool { status != nil }
-
-    private var snapshot: ActivityContent<WatchStatusAttributes.ContentState> {
-        let health = peripheralManager.healthSyncManager
-        let current = widgetSnapshot()
-        let connected = current.status(at: current.updated) == "Connected"
-        return ActivityContent(state: .init(connected: connected, battery: current.charge(at: current.updated),
-                                             lastSync: health.lastSync),
-                               staleDate: connected ? current.linkExpiry : nil)
-    }
+    private var activities: [WatchStatusAttributes.Purpose: Status] = [:]
 
     private func widgetSnapshot() -> BridgeWidgetSnapshot {
         let manager = peripheralManager
@@ -107,18 +96,28 @@ class BLEViewModel: ObservableObject {
         }
     }
 
-    @MainActor func toggleLiveStatus() async {
-        liveStatusError = nil
-        if let status {
-            await status.end(nil, dismissalPolicy: .immediate)
-        } else {
-            do {
-                _ = try Status.request(attributes: WatchStatusAttributes(), content: snapshot)
-            } catch {
-                liveStatusError = "Could not start Live Activity. Check WearBridge settings."
+    // Optional foreground presentation. Task state stays authoritative even if
+    // the user dismisses the activity or disables Live Activities entirely.
+    @MainActor private func present(_ purpose: WatchStatusAttributes.Purpose, active: Bool) {
+        if !active {
+            if let old = activities.removeValue(forKey: purpose) {
+                Task { await old.end(nil, dismissalPolicy: .immediate) }
             }
+            return
         }
-        objectWillChange.send()
+        guard activities[purpose] == nil, UIApplication.shared.applicationState == .active,
+              ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let seconds: TimeInterval = purpose == .find ? 30 : 300
+        let end = Date().addingTimeInterval(seconds)
+        let content = ActivityContent<WatchStatusAttributes.ContentState>(
+            state: .init(connected: true, battery: nil, lastSync: nil), staleDate: end)
+        guard let activity = try? Status.request(attributes: .init(purpose: purpose, deadline: end),
+                                                 content: content) else { return }
+        activities[purpose] = activity
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            if self?.activities[purpose]?.id == activity.id { self?.present(purpose, active: false) }
+        }
     }
 
     init() {
@@ -133,16 +132,15 @@ class BLEViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.publishWidget() }
             .store(in: &cancellables)
-        Publishers.Merge4(peripheralManager.$isWatchSubscribed.map { _ in () },
-                          peripheralManager.watchHeartbeat,
-                          health.$lastBatteryPercent.map { _ in () },
-                          health.$lastSync.map { _ in () })
-            .throttle(for: .seconds(2), scheduler: DispatchQueue.main, latest: true)
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self, let status = self.status else { return }
-                    await status.update(self.snapshot)
-                }
+        for orphan in Status.activities {
+            Task { await orphan.end(nil, dismissalPolicy: .immediate) }
+        }
+        peripheralManager.tools.$findingWatch.removeDuplicates().sink { [weak self] active in
+            Task { @MainActor in self?.present(.find, active: active) }
+        }.store(in: &cancellables)
+        health.$pendingWorkout.combineLatest(peripheralManager.$isWatchSubscribed)
+            .map { $0 && $1 }.removeDuplicates().sink { [weak self] active in
+                Task { @MainActor in self?.present(.transfer, active: active) }
             }.store(in: &cancellables)
         // Observe bluetooth state changes to update UI
         peripheralManager.$bluetoothState
@@ -177,7 +175,8 @@ class BLEViewModel: ObservableObject {
 
         // Health cards observe their model directly. Only the shared controls
         // need bridge availability and the watch-app picker loading state.
-        Publishers.Merge3(peripheralManager.$discoveryReady.removeDuplicates().map { _ in () },
+        Publishers.Merge4(peripheralManager.$discoveryReady.removeDuplicates().map { _ in () },
+                          peripheralManager.$lastBridgeSignal.map { _ in () },
                           peripheralManager.$isWatchSubscribed.removeDuplicates().map { _ in () },
                           health.$isFetchingWatchApps.removeDuplicates().map { _ in () })
             .receive(on: DispatchQueue.main)

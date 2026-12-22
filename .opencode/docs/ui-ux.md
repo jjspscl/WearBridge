@@ -89,6 +89,55 @@ Freshness thresholds and retry copy must match the sync timings in `HANDOFF.md` 
 - Selected contacts stay in memory for the session; nothing is written to disk by the UI.
 - No reliable incoming number is available; do not show caller matching UI.
 
+## v2.1 planned cleanup
+
+Acceptance targets. See HANDOFF.md for current verification.
+
+### iPhone Watches screen
+
+- One Watches screen groups saved watches with local nicknames and last connection dates, separately from Bluetooth sightings. Use synthetic names in docs and screenshots.
+- Two distinct removal actions, with different copy and confirmation:
+  - **Remove saved watch (confirmed):** for a watch previously paired with the app. Clears local app lists, Tools grants and cached readings for that watch. Previously saved Health records stay deduplicated. Does not unpair at system level; system unpairing is a separate Bluetooth settings step.
+  - **Forget discovered device (offline):** removes only the sighting. Its Bluetooth identity cannot establish which saved watch it belongs to. A new sighting can restore the row.
+- Re-adding a removed watch requires fresh Tools consent. No automatic re-adding.
+- Show "iPhone not reachable" or "Not connected" as text plus symbol, never colour alone.
+
+### Watch local swipe undo
+
+- Swipe-to-dismiss on the watch notification list is local only. Offer a short Undo affordance after a swipe. Undo restores the local row; it sends nothing to the iPhone.
+- ANCS actions stay explicit buttons; swipes never trigger a phone action.
+- Undo window ends on its own timer; no background polling.
+
+### Bluetooth settings only
+
+- On Wear OS open Bluetooth settings when available. On iPhone explain manual unpairing in Settings → Bluetooth. Label app permission links separately.
+- Copy explains the exact step ("Turn Bluetooth on or remove the pairing in Bluetooth settings").
+
+### Live Activities: task-only
+
+- Foreground starts only: **Find Watch** and **receiving transfer** (assembling a workout, before HealthKit persistence).
+- Start only when the task starts. End on completion, Stop, timeout, disconnect or revocation.
+- Content shows task name, elapsed time and state only. No contact names, notification text, health values or coordinates.
+- Not used for camera, sync summaries or general status.
+
+### Siri, Shortcuts and Controls navigation
+
+- Siri, Shortcuts and Control Center controls open Find Watch and Camera controls. Opening never starts capture, ringing or transfer on its own; the user confirms on the target screen.
+- Decline-reply and other message shortcuts keep explicit confirmation in the Shortcut.
+- Deep links have no device identifiers and follow the current selection.
+
+### Tiles and complications
+
+- Wear OS Tiles keep one task each. Tile opens the matching screen; it does not restart a running task.
+- Removed or unpaired watch: Tile and complication show a neutral "Not set up" state, not cached values.
+
+### Accessibility and permission checks (planned)
+
+- Watches list: VoiceOver reads nickname, state, dates and the removal action name; Dynamic Type up to largest accessibility sizes without truncating actions.
+- Confirmation dialogs name the action and consequence in text; reduced motion respected for Undo animation.
+- Denied Bluetooth or notification permission shows what stops working and the Bluetooth settings link; Watches screen stays usable.
+- Round Wear OS screens: Undo and Tile actions meet 48dp targets and remain reachable in the lower third.
+
 ## Primary references
 
 - Apple: [Liquid Glass](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass), [tabs](https://developer.apple.com/design/human-interface-guidelines/tab-bars), [onboarding](https://developer.apple.com/design/human-interface-guidelines/onboarding), [HealthKit](https://developer.apple.com/design/human-interface-guidelines/healthkit), [charts](https://developer.apple.com/design/human-interface-guidelines/charting-data), [widgets](https://developer.apple.com/design/human-interface-guidelines/widgets), [Live Activities](https://developer.apple.com/design/human-interface-guidelines/live-activities), [accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility).

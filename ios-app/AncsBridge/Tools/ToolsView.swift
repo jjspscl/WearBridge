@@ -47,7 +47,10 @@ struct ToolsView: View {
                     Button("Close camera", role: .destructive) { camera.close() }
                 } else {
                     Button("Open camera") { camera.open() }
-                        .disabled(!tools.sessionTrusted || !tools.grants.camera || camera.isBusy)
+                        .disabled(cameraBlocker != nil)
+                    if let reason = cameraBlocker {
+                        Text(reason).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             } header: {
                 Text("Camera")
@@ -75,8 +78,11 @@ struct ToolsView: View {
                     Button("Stop", role: .destructive) { tools.stopRinging() }.id(BridgeDestination.find)
                 } else {
                     Button("Find watch") { tools.findWatch() }
-                        .disabled(!tools.canFindWatch)
+                        .disabled(findBlocker != nil)
                         .id(BridgeDestination.find)
+                    if let reason = findBlocker {
+                        Text(reason).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 if tools.captureActive {
                     Button("Cancel capture", role: .destructive) { tools.cancelCapture() }
@@ -152,6 +158,23 @@ struct ToolsView: View {
         }
     }
 
+    /// Plain reason the camera cannot open yet. Nil when the request can be sent.
+    private var cameraBlocker: String? {
+        if tools.trustedPeer == nil { return "Pair and confirm a watch first." }
+        if !tools.grants.camera { return "Turn on Camera capture above." }
+        if !tools.sessionTrusted { return "The watch session is not active. Reconnect the watch." }
+        if camera.isBusy { return "Finishing the previous camera request." }
+        return nil
+    }
+
+    /// Plain reason Find watch cannot ring yet. Nil when the request can be sent.
+    private var findBlocker: String? {
+        if tools.trustedPeer == nil { return "Pair and confirm a watch first." }
+        if !tools.grants.ring { return "Turn on Find ring above." }
+        if !tools.canFindWatch { return "The watch is not connected or a request is pending." }
+        return nil
+    }
+
     private func binding(for kind: ToolGrantKind, value: Bool) -> Binding<Bool> {
         Binding(
             get: { value },
@@ -213,9 +236,10 @@ struct ToolCameraScreen: View {
                             .tint(.gray)
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.glassProminent)
                 .foregroundStyle(.white)
-                .padding().background(.black.opacity(0.75))
+                .controlSize(.large)
+                .padding().background(.black.opacity(0.65))
             }
         }
         .onChange(of: camera.isRecording) { _, recording in recordingBegan = recording ? Date() : nil }

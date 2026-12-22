@@ -24,7 +24,7 @@ Use the fork's `main` as the integration baseline for new topic branches. Build 
 
 - See `docs/companion-protocol.md` for the optional encrypted B7 channel and hardware acceptance checks. Watch `tools/` and iOS `AncsBridge/Tools/` share 6–20 byte frames. Compare the decimal code before granting camera, ringing or selected-contact access. B7 shares the active companion selection with health and retains separate consent and session recovery.
 - Dedicated Camera, Find Phone and Device Status Tiles and five short-text complications supplement the original Tools shortcuts. Taps navigate only. Capture requires an active, visible iPhone preview. A successful capture RESULT follows Photos persistence. Ring alerts expire after 30 seconds; background iPhone alerts depend on notification settings. Selected contacts stay in memory for the session. No reliable incoming number is available for caller matching.
-- Watch Notifications offers Allow/Silent/Block, body hiding and optional searchable session history (50 alerts). Swipes remain local; use explicit ANCS actions. Home starts a Live Activity with a Tools shortcut. The embedded WatchStatus target needs its own provisioning and a bundle ID prefixed by the device app's ID. Unsigned simulator builds use the repository's default ID.
+- Watch Notifications offers Allow/Silent/Block, body hiding and optional searchable session history (50 alerts). Swipes remain local; use explicit ANCS actions. Live Activities start in the foreground for Find Watch or incoming workout assembly. Assembly ends before HealthKit persistence. The embedded WatchStatus target needs its own provisioning and a bundle ID prefixed by the device app's ID. Unsigned simulator builds use the repository's default ID.
 
 ## Next session
 
@@ -33,6 +33,13 @@ See the [v2.0 handoff](.opencode/docs/wearbridge-v2-handoff.md) for proposed wor
 Test BLE subscriptions with media active, incoming notifications, screen lock, airplane mode and reconnect. Check a synthetic 12345 cm payload saves 123.45 m and a repeated batch creates no duplicate. Verify denied permissions cannot stall later allowed metrics, and that reinstalling the watch app cannot cause ID collisions. Test one watch at a time. Review peer binding and per-metric consent before wider use. Validate walking/running distance attribution against non-walking exercise and avoid overlap with imported workouts. Measure battery use on a stable watch before changing sampling cadence.
 
 ## Provenance and verification
+
+### 2.1.0 (4) · December 23, 2026
+
+- Watches keeps saved companions separate from Bluetooth sightings. Confirm each saved removal individually. Bulk cleanup covers only offline sightings at least 30 days old. System pairing and saved Health data remain intact.
+- Wear Compose 1.6.2 with Navigation3 1.2.2 builds on SDK 36. Wear Compose 1.7.2 requires SDK 37 and Android Gradle Plugin 9.1.0.
+- `bash scripts/test-mac.sh` passed static checks, 250 JVM tests, debug APK assembly, unsigned app and WatchStatus builds, and 303 iOS simulator tests.
+- No device installation or Wear emulator run. Verify round-screen layouts, rotary focus, BLE reconnection, watch removal, calls, notifications, HealthKit saves, Tiles, Siri, Control Center and Live Activities on paired hardware. See [acceptance checks](.opencode/docs/validation.md).
 
 - https://github.com/k97/WearBridge at 9bd413bf4c938d69e5e65e0dcc2968c4a6ef4a78. Original source tree and commit hashes verified.
 - https://github.com/DamianDzi/watch-bridge at bb6f932c6ef3322aa07d17c1d97742a96db6cff5. Integrated the app changes against its vendored upstream baseline, including HealthKit transfer, buffering, retries and triggers.

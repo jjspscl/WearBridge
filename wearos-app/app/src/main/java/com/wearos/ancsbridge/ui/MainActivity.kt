@@ -65,7 +65,6 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         refreshStartupAccess()
-        if (startupReady) requestOptionalHealthPermissions()
     }
 
     /** Optional: background body-sensor consent (API 33+), requested only after foreground BODY_SENSORS. */
@@ -81,7 +80,6 @@ class MainActivity : ComponentActivity() {
     ) { granted ->
         // Count only; grants per metric are read by the reader on each poll.
         Log.i("MainActivity", "Health Connect permissions granted: ${granted.size}")
-        promptBatteryExemptionIfNeeded()
     }
 
     private val advertisePermissionLauncher = registerForActivityResult(
@@ -103,7 +101,8 @@ class MainActivity : ComponentActivity() {
                     key(launchSequence) {
                         val destination = shortcutPage(intent.getStringExtra("wearbridge_page"),
                             intent.getBooleanExtra("open_tools", false))
-                        MainScreen(viewModel, ::requestAdvertisePermissionAndPair, destination)
+                        MainScreen(viewModel, ::requestAdvertisePermissionAndPair, destination,
+                            ::requestHealthAccessFromHome, ::promptBatteryExemptionIfNeeded)
                     }
                 } else {
                     StartupPermissionScreen {
@@ -135,16 +134,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestPermissionsIfNeeded() {
-        val needed = (STARTUP_REQUIRED_PERMISSIONS + listOf(Manifest.permission.BODY_SENSORS, Manifest.permission.ACTIVITY_RECOGNITION)).filter {
+        val needed = STARTUP_REQUIRED_PERMISSIONS.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
 
         if (needed.isEmpty()) {
             refreshStartupAccess()
-            requestOptionalHealthPermissions()
         } else {
             permissionLauncher.launch(needed.toTypedArray())
         }
+    }
+
+    private val healthLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { requestOptionalHealthPermissions() }
+
+    internal fun requestHealthAccessFromHome() {
+        val missing = listOf(Manifest.permission.BODY_SENSORS, Manifest.permission.ACTIVITY_RECOGNITION)
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) requestOptionalHealthPermissions()
+        else healthLauncher.launch(missing.toTypedArray())
     }
 
     private fun requestAdvertisePermissionAndPair() {
@@ -196,12 +205,9 @@ class MainActivity : ComponentActivity() {
                 val missing = permissions - granted
                 if (missing.isNotEmpty()) {
                     healthConnectLauncher.launch(missing)
-                } else {
-                    promptBatteryExemptionIfNeeded()
                 }
             } catch (e: Exception) {
                 Log.w("MainActivity", "Health Connect unavailable: ${e.javaClass.simpleName}")
-                promptBatteryExemptionIfNeeded()
             }
         }
     }
@@ -212,12 +218,9 @@ class MainActivity : ComponentActivity() {
      * commercial bridge apps). Prompted once per install.
      */
     private fun promptBatteryExemptionIfNeeded() {
-        val prefs = getSharedPreferences("health_bridge", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("battery_prompt_shown", false)) return
-
         val pm = getSystemService(PowerManager::class.java)
         if (pm.isIgnoringBatteryOptimizations(packageName)) {
-            prefs.edit().putBoolean("battery_prompt_shown", true).apply()
+            android.widget.Toast.makeText(this, "Background access already allowed", android.widget.Toast.LENGTH_SHORT).show()
             return
         }
         try {
@@ -227,9 +230,8 @@ class MainActivity : ComponentActivity() {
                     Uri.parse("package:$packageName")
                 )
             )
-            // Mark as shown only after the prompt actually launched.
-            prefs.edit().putBoolean("battery_prompt_shown", true).apply()
         } catch (e: Exception) {
+            android.widget.Toast.makeText(this, "Check battery settings on this watch", android.widget.Toast.LENGTH_SHORT).show()
             Log.w("MainActivity", "Battery exemption prompt failed: ${e.javaClass.simpleName}")
         }
     }

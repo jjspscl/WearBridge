@@ -71,6 +71,9 @@ enum BridgeWidgetStore {
 }
 
 struct WatchStatusAttributes: ActivityAttributes {
+    enum Purpose: String, Codable { case find, transfer }
+    var purpose: Purpose?
+    var deadline: Date?
     struct ContentState: Codable, Hashable {
         let connected: Bool
         let battery: UInt8?

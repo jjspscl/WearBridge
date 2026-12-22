@@ -13,8 +13,8 @@ android {
         applicationId = "com.wearos.ancsbridge"
         minSdk = 33 // Wear OS 4
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.0.0"
+        versionCode = 4
+        versionName = "2.1.0"
     }
 
     buildTypes {
@@ -59,18 +59,21 @@ dependencies {
     implementation("androidx.room:room-ktx:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
     // Wear OS
-    implementation("androidx.wear.tiles:tiles:1.5.0")
-    implementation("androidx.wear.protolayout:protolayout:1.3.0")
+    implementation("androidx.wear.tiles:tiles:1.6.2")
+    implementation("androidx.wear.protolayout:protolayout-material3:1.4.2")
     implementation("androidx.wear.watchface:watchface-complications-data-source:1.2.1")
     implementation("com.google.android.gms:play-services-wearable:18.2.0")
     // Ongoing activity chip on the watch face for a call in progress
     implementation("androidx.wear:wear-ongoing:1.0.0")
 
     // Compose for Wear OS
-    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
-    implementation("androidx.wear.compose:compose-material3:1.5.6")
-    implementation("androidx.wear.compose:compose-foundation:1.5.6")
-    implementation("androidx.wear.compose:compose-navigation:1.5.6")
+    implementation(platform("androidx.compose:compose-bom:2026.03.00"))
+    implementation("androidx.wear.compose:compose-material3:1.6.2")
+    implementation("androidx.wear.compose:compose-foundation:1.6.2")
+    implementation("androidx.wear.compose:compose-navigation3:1.6.2")
+    implementation("androidx.wear.compose:compose-ui-tooling:1.6.2")
+    implementation("androidx.navigation3:navigation3-ui:1.2.2")
+    implementation("androidx.navigation3:navigation3-runtime:1.2.2")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
@@ -81,8 +84,8 @@ dependencies {
     // play-services-basement drags in fragment 1.1.0; registerForActivityResult needs >= 1.3.0
     // (lintVitalRelease fails the release build otherwise)
     implementation("androidx.fragment:fragment:1.8.5")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
 
     // Room

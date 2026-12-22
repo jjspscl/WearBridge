@@ -34,6 +34,23 @@ Use this checklist for the [v2.0 milestone](wearbridge-v2-handoff.md). The [publ
 | Multi-watch | After single-watch checks, switch peers with outstanding transfers and different grants. Reconnect the selected watch, leave the other subscribed for two watchdog intervals, then restart the phone app. | Only the selected watch receives companion calls, commands, app lists and health acknowledgements. Standby watchdog PONGs do not update the selected session. Verify independent Tools grants and no contacts or stale alerts cross sessions. |
 | Removal | Remove an inactive and an active watch, including while offline or the BLE buffer is full. Relaunch, then explicitly add the removed watch again. | Local app lists and grants stay cleared. No automatic replacement after removal. Re-adding requires fresh Tools consent. Previously saved records stay deduplicated. Verify system unpairing separately. |
 
+## v2.1 planned cleanup checks
+
+Planned rows only. No results recorded. Each needs fresh evidence on the candidate revision; mark cached, executed, blocked or skipped.
+
+| Area | Exercise | Pass condition |
+| --- | --- | --- |
+| Watches screen | Add two synthetic watches, set nicknames, view dates, remove one saved watch with confirmation, forget one offline discovered device | Saved removal clears local lists, grants and cached readings; Health records stay deduplicated; system unpairing is not claimed. Offline forget only removes the discovery entry. Copy differs between the two actions. Re-add requires fresh Tools consent. |
+| Removal edge cases | Remove while offline, with a full BLE buffer, and mid-transfer; relaunch | No automatic replacement. No stale alerts or contacts cross sessions. |
+| Watch swipe undo | Swipe a notification on the watch, tap Undo, let the window expire, reconnect | Undo restores the row locally with no phone command. After expiry the dismissal stands. ANCS actions unchanged. No timer keeps running after the screen closes. |
+| Bluetooth settings links | Try Bluetooth on, off and denied | The watch opens Bluetooth settings or offers manual steps. The iPhone explains manual unpairing separately from app permissions. |
+| Live Activity: Find Watch | Start, stop from watch, stop from phone, timeout, disconnect | Activity starts with the task and ends with it. Content has no sensitive data. No activity for camera or status. |
+| Live Activity: transfer | Start workout assembly in the foreground, interrupt, complete, disconnect | Activity ends with assembly, timeout or disconnect. No HealthKit save inferred. |
+| Siri and Controls | Invoke each Siri phrase, Shortcut and Control from locked and unlocked states, including after removing the watch | Opens the target screen only; no capture, ring or transfer starts without confirmation. |
+| Wear OS Tiles and complications | Add, open and remove each Tile and complication; unpair the watch | One task per Tile. Opening does not restart a running task. Unpaired state shows "Not set up", not cached values. |
+| Accessibility | VoiceOver, TalkBack, largest Dynamic Type, reduced motion, light/dark, small and large round screens, 48dp/44pt targets | Watches rows, Undo and removal dialogs are labelled and reachable. No colour-only state. Nicknames and dates read in order. |
+| Permission checks | Deny Bluetooth and notifications, then grant later | Denied state explains what stops and offers Bluetooth settings. Watches screen stays usable. Grant restores features without restart. |
+
 **Proposed measurement targets:** frequent actions within two taps from the relevant entry point, shutter dispatch under one second excluding timer and save, and reconnect within 30 seconds under normal supported conditions. Compare battery usage over 24–48 hours against v1.1 under equivalent settings and workload. Record deviations and test conditions.
 
 Before release, review the [health contract](../../docs/health/health-ble-protocol.md), [tool recovery cases](../../docs/companion-protocol.md) and outstanding findings. Record unsupported features and skipped tests explicitly. Keep signing material, raw logs, device identifiers, notification text and health data out of reports.
