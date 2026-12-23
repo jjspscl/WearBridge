@@ -39,7 +39,7 @@ Test BLE subscriptions with media active, incoming notifications, screen lock, a
 - Watches keeps saved companions separate from Bluetooth sightings. Confirm each saved removal individually. Bulk cleanup covers only offline sightings at least 30 days old. System pairing and saved Health data remain intact.
 - Wear Compose 1.6.2 with Navigation3 1.2.2 builds on SDK 36. Wear Compose 1.7.2 requires SDK 37 and Android Gradle Plugin 9.1.0.
 - `bash scripts/test-mac.sh` passed static checks, 250 JVM tests, debug APK assembly, unsigned app and WatchStatus builds, and 303 iOS simulator tests.
-- No device installation or Wear emulator run. Verify round-screen layouts, rotary focus, BLE reconnection, watch removal, calls, notifications, HealthKit saves, Tiles, Siri, Control Center and Live Activities on paired hardware. See [acceptance checks](.opencode/docs/validation.md).
+- Installed `af0078b` over 2.0.0 (3) on iPhone and Galaxy Watch4. Device queries confirmed 2.1.0 (4) on both. No Wear emulator run. Verify round-screen layouts, rotary focus, BLE reconnection, watch removal, calls, notifications, HealthKit saves, Tiles, Siri, Control Center and Live Activities on paired hardware. See [acceptance checks](.opencode/docs/validation.md).
 
 - https://github.com/k97/WearBridge at 9bd413bf4c938d69e5e65e0dcc2968c4a6ef4a78. Original source tree and commit hashes verified.
 - https://github.com/DamianDzi/watch-bridge at bb6f932c6ef3322aa07d17c1d97742a96db6cff5. Integrated the app changes against its vendored upstream baseline, including HealthKit transfer, buffering, retries and triggers.
