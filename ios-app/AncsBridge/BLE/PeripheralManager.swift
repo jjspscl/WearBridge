@@ -232,6 +232,13 @@ class PeripheralManager: NSObject, ObservableObject {
         tools.forgetWatch(id)
         if current { endSelection() }
         settingsStore.forgetInstalls(installs)
+        Task { @MainActor in
+            for nonce in installs {
+                if !(await CoachReminders.deleteAll(nonce: nonce)) {
+                    watchNotice = "Watch removed. Some protected coach data could not be deleted."
+                }
+            }
+        }
         directory.remove(id)
         if current {
             restoreSelection()

@@ -1,0 +1,15 @@
+[
+  {
+    "name": "detected sleep", "valid": true,
+    "hex": "010b19002a000000000000000068e5cf8b01000000dc9cd18b01000001",
+    "id": 42, "startMs": 1700000000000, "endMs": 1700028800000, "source": 1
+  },
+  { "name": "truncated payload", "valid": false, "hex": "010b19002a000000000000000068e5cf8b01000000dc9cd18b010000" },
+  { "name": "short payload", "valid": false, "hex": "010b18002a000000000000000068e5cf8b01000000dc9cd18b010000" },
+  { "name": "extra byte in payload", "valid": false, "hex": "010b1a002a000000000000000068e5cf8b01000000dc9cd18b0100000100" },
+  { "name": "unknown source", "valid": false, "hex": "010b19002a000000000000000068e5cf8b01000000dc9cd18b01000002" },
+  { "name": "reversed interval", "valid": false, "hex": "010b19002a0000000000000000dc9cd18b0100000068e5cf8b01000001" },
+  { "name": "empty interval", "valid": false, "hex": "010b19002a000000000000000068e5cf8b0100000068e5cf8b01000001" },
+  { "name": "high bit in end", "valid": false, "hex": "010b19002a000000000000000068e5cf8b01000000dc9cd18b01008001" },
+  { "name": "reserved maximum id", "valid": false, "hex": "010b1900ffffffffffffff7f0068e5cf8b01000000dc9cd18b01000001" }
+]

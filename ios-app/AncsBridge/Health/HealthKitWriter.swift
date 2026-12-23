@@ -168,6 +168,30 @@ class HealthKitWriter {
         save(sample, completion: completion)
     }
 
+    /// Watch-detected sleep (tag 11): asleepUnspecified, no stages, labelled for the user.
+    func writeDetectedSleep(startMs: Int64, endMs: Int64, recordId: Int64, nonce: UInt32,
+                            completion: @escaping (Bool) -> Void) {
+        save(Self.detectedSleepSample(startMs: startMs, endMs: endMs, recordId: recordId, nonce: nonce),
+             completion: completion)
+    }
+
+    static func detectedSleepSample(startMs: Int64, endMs: Int64, recordId: Int64, nonce: UInt32) -> HKCategorySample {
+        var metadata = HealthKitWriter.metadata(for: recordId, nonce: nonce)
+        metadata[HealthKitWriter.sourceLabelKey] = HealthKitWriter.detectedSleepLabel
+        return HKCategorySample(
+            type: HKCategoryType(.sleepAnalysis),
+            value: Int(HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue),
+            start: HealthKitWriter.date(ms: startMs),
+            end: HealthKitWriter.date(ms: endMs),
+            device: HealthKitWriter.watchDevice,
+            metadata: metadata
+        )
+    }
+
+    /// Custom metadata key carrying the user-visible source label.
+    static let sourceLabelKey = "com.wearos.ancsbridge.sourceLabel"
+    static let detectedSleepLabel = "Detected by watch"
+
     // MARK: - Workouts
 
     /// Workout and stream IDs share one ACK decision. Never confirm omitted chunks.

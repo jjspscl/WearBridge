@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "days": [
+    {
+      "date": "2026-05-02",
+      "steps": 1234,
+      "flights": 3,
+      "meters": 123.45,
+      "sleep": {
+        "startLocal": "2026-05-01T23:00",
+        "endLocal": "2026-05-02T07:00",
+        "asleepMinutes": 480,
+        "detected": true
+      },
+      "heart": {"minimumBpm": 62, "averageBpm": 71, "maximumBpm": 80, "count": 2},
+      "overnightHeart": {"minimumBpm": 58, "averageBpm": 60, "maximumBpm": 62, "count": 2},
+      "workouts": [{"minutes": 30, "activeKcal": 125, "meters": 500}],
+      "checkIn": {"energy": 4, "satisfaction": 5, "habitsDone": 2, "score": 80}
+    },
+    {"date": "2026-05-03"}
+  ]
+}

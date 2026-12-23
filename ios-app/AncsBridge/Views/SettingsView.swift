@@ -429,7 +429,7 @@ struct WatchManagementView: View {
                 removed = true
             }
         } message: { _ in
-            Text("Removes local trust, permissions, goals, triggers and app lists. Health records, duplicate protection and Bluetooth pairing remain. Cleanup on the watch cannot be confirmed.")
+            Text("Removes local trust, permissions, goals, coaching plans and check-ins, triggers and app lists. Apple Health records, duplicate protection and Bluetooth pairing remain. Cleanup on the watch cannot be confirmed.")
         }
         .confirmationDialog("Forget unused watches?", isPresented: $forgettingUnused, titleVisibility: .visible) {
             Button("Forget unused watches", role: .destructive) {

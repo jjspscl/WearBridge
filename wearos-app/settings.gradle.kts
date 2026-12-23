@@ -19,3 +19,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "WearOS-ANCS-Bridge"
 include(":app")
+// Explicit opt-in keeps the separate diagnostic APK out of normal builds.
+if (providers.gradleProperty("withHealthProbe").isPresent) include(":probe")

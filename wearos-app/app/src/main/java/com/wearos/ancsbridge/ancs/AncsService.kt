@@ -31,6 +31,7 @@ import com.wearos.ancsbridge.health.HealthDao
 import com.wearos.ancsbridge.health.RemoteTriggerManager
 import com.wearos.ancsbridge.health.HealthDatabase
 import com.wearos.ancsbridge.health.HealthServicesCollector
+import com.wearos.ancsbridge.health.HealthSurfaces
 import com.wearos.ancsbridge.health.HealthSyncManager
 import com.wearos.ancsbridge.model.AncsEvent
 import com.wearos.ancsbridge.model.AncsNotification
@@ -241,6 +242,9 @@ class AncsService : Service() {
                 _sharedConnectionState.value = state
                 if (ToolsPages.linkLabel(previous) != ToolsPages.linkLabel(state)) {
                     ToolsPages.refreshStatus(this@AncsService, battery = false)
+                    if ((previous is ConnectionState.Connected) != (state is ConnectionState.Connected)) {
+                        HealthSurfaces.notifyChanged(this@AncsService, force = true)
+                    }
                 }
                 // Notification history is session-only: drop it when the link goes down
                 if (state is ConnectionState.Disconnected || state is ConnectionState.Error) {
@@ -373,6 +377,7 @@ class AncsService : Service() {
         scope.cancel()
         _sharedConnectionState.value = ConnectionState.Idle
         ToolsPages.refreshStatus(this, battery = false)
+        HealthSurfaces.notifyChanged(this, force = true)
     }
 
     /**

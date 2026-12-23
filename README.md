@@ -14,14 +14,14 @@ WearBridge runs on a watch that has already completed Samsung setup. Initial Gal
 |---|---|
 | Steps, flights climbed, distance | Wear OS Health Services, subject to watch capabilities and activity permission. Passive distance maps to walking/running. |
 | Heart rate | Passive samples require foreground and background sensor permission. The watch accepts at most one sample per five minutes during a run. |
-| Sleep and workouts | Experimental. Requires a Health Connect provider and accessible records on the watch. Availability of Samsung Health history is unverified. Only measured sleep stages, active energy and already accessible routes are imported. |
+| Sleep and workouts | Experimental. Supported watches can detect sleep through Health Services with Physical activity access. Measured stages, workouts, active energy and existing routes require an available Health Connect provider and accessible records on the watch. |
 | Battery | Displayed in the companion app only. |
 
 The watch buffers records in Room. The iPhone acknowledges saved IDs individually; the watch prunes records older than 14 days on startup. Daily counters establish a new baseline after restart or midnight, so activity during downtime can be missed. See the [BLE protocol](docs/health/health-ble-protocol.md) and [verification status](HANDOFF.md#validation-status).
 
-If the phone does not answer the v2 capability request within five seconds, the watch continues syncing older record types and holds flights and distance. Update both apps and reconnect before those records expire. Mixed versions still need physical testing.
+If the phone does not answer the v2 capability request within five seconds, the watch continues syncing older record types and holds flights, distance and detected sleep. Detected sleep requires a 2.2 handshake. Update both apps and reconnect before those records expire. Mixed versions still need physical testing.
 
-**Device testing:** The debug app launched and its service ran on a Galaxy Watch4 with Android API 36. End-to-end iPhone pairing and HealthKit saves still need physical testing. A connected status alone does not confirm a save.
+**Device testing:** 2.2 launched on iPhone and Galaxy Watch4. The watch registered for passive activity states and subscribed to ANCS and health control. Overnight event delivery and detected sleep saves in Apple Health remain unverified. See [verification status](HANDOFF.md#validation-status).
 
 ```
 iPhone (iOS 26)                       Wear OS Watch
@@ -46,11 +46,19 @@ iPhone (iOS 26)                       Wear OS Watch
 
 Open **Health** after the selected watch completes its first handshake. The dashboard shows records WearBridge saved in Apple Health for that watch installation. It does not combine other apps, previous installations or unsynced watch records. No additional HealthKit read permission is requested. An empty result means no matching samples were returned; it cannot establish whether access was denied.
 
-- **Today:** steps, flights, passive distance and measured sleep since local midnight. The most recent heart rate from the past 24 hours includes its measurement time. Passive distance excludes separate workout samples.
+- **Today:** steps, flights, passive distance, workout active energy and the latest heart rate today. Passive distance excludes separate workout samples. The Heart card also shows the latest reading from the past 24 hours.
 - **Edit goals:** choose daily steps, flights or meters. Clear a field to disable its goal. Targets stay on the iPhone with that watch slot and are removed with it.
-- **History:** compare daily totals over 7 or 30 days, or monthly totals over 12 months. Choose **Show values** for the text breakdown. Counts use the interval start date. Sleep uses the elapsed time covered by core, deep and REM stages, split at local midnight without filling gaps or counting overlaps twice.
+- **History:** choose 7 days, 30 days or 12 months and open **Trends and daily values**. Drag across the chart or open a day or month in the list. Counts use each interval's start date. Sleep totals combine saved asleep periods, including naps, split at local midnight. Overlaps count once and gaps stay empty.
 - **Workouts:** open an entry to see its dates, duration and available active energy and distance. Missing statistics remain unavailable. Workouts are listed individually to avoid adding overlapping sessions together.
 - **View saved route:** open a workout and choose this option to load its GPS track from Apple Health. The north-up map shows the first and last fixes. Drag the slider to inspect recorded times and use 1×–16× zoom to follow the selected point. The map is drawn locally without street tiles, network requests or live location access. Invalid fixes and gaps over two minutes break the line. Scale is approximate; the map does not recalculate workout distance. Routes above 100,000 points cannot be displayed.
+
+- **Last night:** open a wake day to explore the timeline and overnight heart rate. **Detected by watch** means the watch reported an asleep interval without stages. Only measured stages appear. The longest session ending today with at least three hours asleep qualifies. Gaps up to two hours can join periods but add no sleep time. Overnight heart rate includes only readings during asleep periods. Check sync and permissions from the toolbar.
+- **Watch Health hub:** tap a card for the local chart. Tap a bar, turn the bezel or use **Prev** and **Next** to select a reading. Local history starts with this upgrade. Heart rate is retained for 48 hours; activity and detected sleep for 14 days. Acknowledging a transfer leaves these summaries intact.
+- **Coach:** complete the local survey after three qualifying nights in 14 days. The offline plan has four weekly focuses and up to four repeat weeks. Each week has three daily habits. Morning energy is self-rated and separate from the sleep score. The coach offers wellness guidance only. See a clinician for persistent sleep problems.
+- **Reminders:** opt in under **Health → Coach**. iPhone notifications are generic by default. Turn on **Show times in reminders** for schedule details. Forwarding to the watch depends on ANCS and notification settings. Deleting coach data removes its check-ins and reminders for that watch.
+- **Export for analysis:** choose 7, 14 or 30 days and optionally include check-ins. Review the exact JSON before sharing. Daily summaries exclude identifiers, routes and raw samples. Anyone with the file can read it. WearBridge makes no AI requests and includes no AI key. The [optional read-only Codex connector](tools/health-mcp/README.md) is disabled by default. Data returned to Codex is sent to OpenAI.
+- **HRV and SpO₂:** both are disabled. Future HRV testing requires the licensed Samsung SDK, developer mode, usable inter-beat intervals and no more than 3 percentage points of additional drain against a matched overnight baseline. SpO₂ is deferred.
+- **Developer count probe (optional, separate):** an opt-in count-only probe is built with `-PwithHealthProbe` and `:probe:assembleDebug`. Tap **Start counts**, let it run overnight, then **stop** it. Remove the probe build when finished. It is not part of the release app.
 
 ### Switch or remove a watch
 
@@ -67,6 +75,7 @@ Open **Home → Watch 1** or **Settings → Manage watches**. WearBridge numbers
 
 - **iPhone:** Add WearBridge Watch status from the Home Screen or Lock Screen widget picker. Small and medium widgets show connection and watch battery. Medium also links to Camera and Find Watch. Lock Screen supports inline, circular and rectangular layouts. These links only open controls. The Live Activity remains available from Home.
 - **Freshness:** The widget marks the connection stale after six minutes without a bridge signal or 15 minutes without an update. Battery readings 30 minutes or older are labelled **Last** or hidden on compact surfaces. WidgetKit schedules refreshes, so displayed changes may lag. Only status, battery level and timestamps are shared with the widget.
+- **Health and Sleep:** add either Tile or the short-text Health complication. They show values by default while connected. On the watch, use **Health → Hide values on tiles** to hide values on both Tiles and the complication. The local Health hub stays available offline. Wear OS controls when updated surfaces appear.
 - **Wear OS:** Add **Camera**, **Find Phone** or **Device Status** from the Tile picker. Short-text complications include Camera, Find Phone, Watch Battery, Connection and Sync. Sync opens Device Status for an explicit **Sync Now** tap. Battery and link values request five-minute refreshes and expire after ten minutes. The original combined Tools shortcuts remain available.
 
 ## Companion tools
@@ -157,7 +166,7 @@ ANCS is a system-level BLE service built into iOS. Any bonded BLE accessory can 
 
 ### Local validation
 
-From the repository root, run `python3 scripts/check.py` for offline checks. On macOS with JDK 17, Android SDK platform 36, full Xcode and an iOS 26+ iPhone simulator, run `bash scripts/test-mac.sh` for both native suites and the debug APK. This does not install to physical devices.
+From the repository root, run `python3 scripts/check.py` for offline checks. On macOS with Python 3.9+, JDK 17, Android SDK platform 36, full Xcode and an iOS 26+ iPhone simulator, run `bash scripts/test-mac.sh` for the synthetic connector tests, both native suites and the debug APK. This does not install to physical devices.
 
 ### Prebuilt from CI
 

@@ -5,14 +5,24 @@
     "installNonce": 2864434397, "typeBitmap": 255, "cursorRecordId": 72623859790382856
   },
   {
-    "name": "watch offer", "kind": "caps", "valid": true,
+    "name": "2.1 watch offer", "kind": "caps", "valid": true,
     "hex": "0b0200f703000000000000",
     "version": 2, "recordCaps": 1015, "featureCaps": 0
   },
   {
-    "name": "phone accepts all offered tags", "kind": "capsReply", "valid": true,
+    "name": "2.1 phone intersection", "kind": "capsReply", "valid": true,
     "hex": "0c0200f703000000000000",
     "version": 2, "recordCaps": 1015, "featureCaps": 0
+  },
+  {
+    "name": "2.2 watch offers detected sleep", "kind": "caps", "valid": true,
+    "hex": "0b0200f707000000000000",
+    "version": 2, "recordCaps": 2039, "featureCaps": 0
+  },
+  {
+    "name": "2.2 phone accepts detected sleep", "kind": "capsReply", "valid": true,
+    "hex": "0c0200f707000000000000",
+    "version": 2, "recordCaps": 2039, "featureCaps": 0
   },
   {
     "name": "phone accepts only HR and distance", "kind": "capsReply", "valid": true,

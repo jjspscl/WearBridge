@@ -86,6 +86,13 @@ object HealthRecordMapper {
             )
         }
         HealthTlv.TYPE_BATTERY -> HealthTlv.Battery(entity.recordId, entity.value?.toInt() ?: 0, entity.startEpochMs)
+        HealthTlv.TYPE_DETECTED_SLEEP -> {
+            // Invalid rows throw so HealthTransfer defers them instead of sending a bad frame.
+            require(
+                HealthTlv.isValidDetectedSleep(entity.recordId, entity.startEpochMs, entity.endEpochMs, HealthTlv.SOURCE_HEALTH_SERVICES)
+            ) { "invalid detected sleep row" }
+            HealthTlv.DetectedSleep(entity.recordId, entity.startEpochMs, entity.endEpochMs, HealthTlv.SOURCE_HEALTH_SERVICES)
+        }
         else -> throw IllegalArgumentException("unknown record type ${entity.type}")
     }
 
@@ -144,6 +151,13 @@ object HealthRecordMapper {
         startEpochMs = timestampMs,
         endEpochMs = timestampMs,
         value = percent.toDouble()
+    )
+
+    /** Passive asleep interval (tag 11). Stages are never attached. */
+    fun detectedSleep(startEpochMs: Long, endEpochMs: Long) = HealthRecordEntity(
+        type = HealthTlv.TYPE_DETECTED_SLEEP,
+        startEpochMs = startEpochMs,
+        endEpochMs = endEpochMs
     )
 
     fun workoutHeader(

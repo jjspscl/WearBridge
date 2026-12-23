@@ -1,16 +1,31 @@
 import Foundation
 
 enum HistoryMetric: String, CaseIterable {
-    case steps, flights, meters, sleep, heartRate, workouts
+    case steps, flights, meters, sleep, heartRate, workouts, awake
 
     var label: String {
         switch self {
         case .steps: return "Steps"
         case .flights: return "Flights climbed"
         case .meters: return "Passive distance"
-        case .sleep: return "Measured sleep"
+        case .sleep: return "Sleep"
         case .heartRate: return "Heart rate"
         case .workouts: return "Workouts"
+        case .awake: return "Awake time"
+        }
+    }
+}
+
+/// Measured sleep stage (HealthKit asleepCore / asleepDeep / asleepREM).
+/// Watch-detected sleep (asleepUnspecified) carries no stage.
+enum HistorySleepStage: String, CaseIterable {
+    case light, deep, rem
+
+    var label: String {
+        switch self {
+        case .light: return "Light"
+        case .deep: return "Deep"
+        case .rem: return "REM"
         }
     }
 }
@@ -21,6 +36,10 @@ struct HistorySample {
     let start: Date
     let end: Date
     let value: Double
+    /// True for watch-detected sleep (asleepUnspecified). Only meaningful for `.sleep`.
+    var detected: Bool = false
+    /// Measured stage for `.sleep` samples; nil for detected or non-sleep samples.
+    var stage: HistorySleepStage? = nil
 }
 
 struct HistoryWorkout: Identifiable {
@@ -78,13 +97,14 @@ enum HistorySummary {
         var seen = Set<String>()
         var sleep: [DateInterval] = []
         var latest: [Int: Date] = [:]
-        for sample in samples where sample.metric == metric {
+        let source = metric == .sleep ? SleepNight.asleepSamples(samples, nonce: nonce) : samples
+        for sample in source where sample.metric == metric {
             guard sample.value.isFinite, sample.value >= 0, sample.start <= sample.end,
                   sample.start < interval.end, sample.end >= interval.start,
                   matches(sample.syncID, nonce: nonce, metric: metric) else { continue }
             if metric == .sleep {
                 let start = max(interval.start, sample.start), end = min(interval.end, sample.end)
-                guard start < end, seen.insert(sample.syncID).inserted else { continue }
+                guard start < end else { continue }
                 sleep.append(DateInterval(start: start, end: end))
                 continue
             }
@@ -135,20 +155,21 @@ struct HistorySnapshot {
     let interval: DateInterval
     let today: [HistoryMetric: Double]
     let trends: [HistoryMetric: [HistoryBucket]]
+    /// Most recent heart-rate sample within the last 24 hours.
     let latestHeartRate: HistorySample?
+    let heartByDay: [HistoryBucket]
     let workouts: [HistoryWorkout]
     let unavailable: Set<HistoryMetric>
     static let chartMetrics: [HistoryMetric] = [.steps, .flights, .meters, .sleep]
 
-    static func load(nonce: UInt32, range: HistoryRange, now: Date = Date(),
-                     calendar: Calendar = .current) async throws -> HistorySnapshot {
+    /// Builds period totals from one already-loaded result. No additional reads.
+    static func make(result: HistoryResult, nonce: UInt32, range: HistoryRange,
+                     now: Date, calendar: Calendar) -> HistorySnapshot {
         let interval = range.interval(ending: now, calendar: calendar)
-        let result = try await HealthHistoryReader().load(nonce: nonce, interval: interval)
         let day = DateInterval(start: calendar.startOfDay(for: now), end: now)
         var today: [HistoryMetric: Double] = [:]
         var trends: [HistoryMetric: [HistoryBucket]] = [:]
         for metric in chartMetrics {
-            try Task.checkCancellation()
             trends[metric] = HistorySummary.buckets(result.samples, nonce: nonce, metric: metric,
                                                     interval: interval, calendar: calendar, monthly: range == .year)
             // Weekly and monthly charts already contain today's local-day bucket.
@@ -159,8 +180,27 @@ struct HistorySnapshot {
                 today[metric] = last.value
             }
         }
-        return HistorySnapshot(range: range, interval: interval, today: today, trends: trends,
-                               latestHeartRate: result.samples.first { $0.metric == .heartRate },
-                               workouts: result.workouts, unavailable: result.unavailable)
+        let recentCutoff = now.addingTimeInterval(-24 * 60 * 60)
+        let latest = result.samples
+            .filter { $0.metric == .heartRate && $0.start >= recentCutoff && $0.start <= now &&
+                $0.value.isFinite && $0.value > 0 && HistorySummary.matches($0.syncID, nonce: nonce, metric: .heartRate) }
+            .max { $0.start < $1.start }
+        return HistorySnapshot(
+            range: range,
+            interval: interval,
+            today: today,
+            trends: trends,
+            latestHeartRate: latest,
+            heartByDay: HistorySummary.buckets(result.samples, nonce: nonce, metric: .heartRate,
+                interval: HistoryRange.month.interval(ending: now, calendar: calendar), calendar: calendar),
+            workouts: result.workouts.filter { $0.start >= interval.start && $0.start < interval.end &&
+                HistorySummary.matches($0.id, nonce: nonce, metric: .workouts) },
+            unavailable: result.unavailable
+        )
+    }
+
+    static func load(nonce: UInt32, range: HistoryRange, now: Date = Date(),
+                     calendar: Calendar = .current) async throws -> HistorySnapshot {
+        try await loadBundle(nonce: nonce, range: range, now: now, calendar: calendar).snapshot
     }
 }

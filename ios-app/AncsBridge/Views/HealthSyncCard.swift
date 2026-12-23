@@ -106,6 +106,7 @@ struct HealthSyncCard: View {
         case "distanceCm": return "Distance"
         case "steps": return "Steps"
         case "sleep": return "Sleep stages"
+        case "detectedSleep": return "Detected sleep"
         case "sleepSummary": return "Sleep summary"
         case "workout": return "Workouts"
         case "workoutHeader", "workoutHrStream", "workoutGps": return "Workout data"

@@ -13,8 +13,8 @@ android {
         applicationId = "com.wearos.ancsbridge"
         minSdk = 33 // Wear OS 4
         targetSdk = 35
-        versionCode = 4
-        versionName = "2.1.0"
+        versionCode = 5
+        versionName = "2.2.0"
     }
 
     buildTypes {
@@ -48,9 +48,15 @@ android {
 
 }
 
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 // The shared vectors live outside src/test. Include them in Gradle's test cache key.
 tasks.withType<Test>().configureEach {
-    inputs.file(rootProject.file("../docs/health/fixtures/wire-v2.json"))
+    inputs.files(rootProject.fileTree("../docs/health/fixtures") { include("*.json") })
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(fileTree("schemas") { include("**/*.json") })
         .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
@@ -88,8 +94,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
 
-    // Room
-
     // Health bridge: passive HR/steps (Health Services) + sleep/workouts (Health Connect)
     implementation("androidx.health:health-services-client:1.1.0")
     implementation("androidx.health.connect:connect-client:1.1.0")
@@ -110,6 +114,8 @@ dependencies {
 
     // Testing
     testImplementation("junit:junit:4.13.2")
+    // Exercise the Room migration against an isolated, in-memory SQLite database.
+    testImplementation("org.xerial:sqlite-jdbc:3.41.2.2")
     // Android's org.json implementation for Room metadata round trips on the JVM.
     testImplementation("com.vaadin.external.google:android-json:0.0.20131108.vaadin1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")

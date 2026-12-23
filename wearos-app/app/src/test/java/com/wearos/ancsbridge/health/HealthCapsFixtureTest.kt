@@ -103,14 +103,14 @@ class HealthCapsFixtureTest {
     }
 
     @Test
-    fun recordCapsExcludesTagFour() {
-        // Bit n = record tag n+1. 0x3F7 sets tags 1-3 and 5-10; bit 3 (tag 4) is clear.
-        val recordCaps = HealthTlv.CAPS_RECORD_CAPS
-        assertEquals(0, (recordCaps shr 3) and 1L)
-        for (tag in listOf(1, 2, 3, 5, 6, 7, 8, 9, 10)) {
-            assertEquals("tag $tag", 1L, (recordCaps shr (tag - 1)) and 1L)
-        }
+    fun watchOfferMatchesFixtureOfferAndTwoOneOfferOmitsTagEleven() {
+        val offer22 = vectors.single { it.name == "2.2 watch offers detected sleep" }
+        val offer21 = vectors.single { it.name == "2.1 watch offer" }
+        assertEquals(offer22.json.getLong("recordCaps"), HealthTlv.CAPS_RECORD_CAPS)
+        assertEquals(0x400L, offer22.json.getLong("recordCaps") and 0x400L)
+        assertEquals(0L, offer21.json.getLong("recordCaps") and 0x400L)
     }
+
 
     @Test
     fun capsRejectsWrongLengths() {

@@ -30,6 +30,10 @@ local.properties
 
 # Android
 *.apk
+*.aar
+/wearos-app/app/libs/
+wearbridge-health*.json
+__pycache__/
 *.aab
 *.dex
 *.class

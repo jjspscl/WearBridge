@@ -22,6 +22,8 @@ class ShortcutPageTest {
         assertEquals("camera", shortcutPage("camera", legacyTools = false))
         assertEquals("find", shortcutPage("find", legacyTools = false))
         assertEquals("status", shortcutPage("status", legacyTools = false))
+        assertEquals("health_hub", shortcutPage("health_hub", legacyTools = false))
+        assertEquals("sleep", shortcutPage("sleep", legacyTools = false))
     }
 
     @Test

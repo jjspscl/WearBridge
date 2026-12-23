@@ -41,10 +41,13 @@ payload = [u64 record_id] type_specific_fields
 | BATTERY | 8 | `percent u8`, `ts_ms u64` (display only; HealthKit has no battery type — still ACKed) |
 | FLOORS | 9 | `count u32` whole flights, `start_ms u64`, `end_ms u64` (20 B) |
 | DISTANCE_CM | 10 | `count u32` centimetres, `start_ms u64`, `end_ms u64` (20 B) |
+| DETECTED_SLEEP | 11 | `start_ms u64`, `end_ms u64`, `source u8` (17 B; 25 B including ID). Source 1 = Wear OS Health Services. |
 
 ### Value tables
 
 Sleep stage: `0` awake · `1` light (=asleepCore) · `2` deep (=asleepDeep) · `3` REM · `4` in bed.
+
+Detected sleep requires `1 ≤ ID < Int64.max` (the ACK ledger reserves the upper bound), positive signed 64-bit timestamps with start before end, and duration at most 24 hours. Reject unknown sources and incorrect payload lengths. Save as HealthKit `asleepUnspecified` with the existing per-install sync identifier. WearBridge displays “Detected by watch” and no stages. Apple's Health app controls its own source display. Tag 12 (experimental HRV SDNN) is reserved and disabled pending capability, quality and battery checks. There is no SpO₂ transfer.
 
 Workout activity: `0` running · `1` walking · `2` cycling · `3` swimming · `4` strength · `5` yoga · `6` hiking · `7` elliptical · `8` rowing · `9` HIIT · `10` dance · `11` boxing · `12` pilates · `13` gymnastics · `14` golf · `15` tennis · `16` basketball · `17` soccer · `18` rugby · `19` cricket · `20` skiing · `21` snowboarding · `22` skating · `23` climbing · other = `255` (watch maps unknown ExerciseTypes to 255, iOS maps 255+anything-unknown to `.other`).
 
@@ -68,13 +71,13 @@ CAPS_REPLY    = 0x0C, proto_ver u16, record_caps u32, feature_caps u32          
 ### Health capability negotiation
 
 1. The watch subscribes to B5, writes the unchanged 14-byte HELLO, then writes CAPS before sending B6. The phone accepts health data only from the active subscribed peer after HELLO. Each new HELLO starts fresh negotiation. The install nonce scopes saved IDs; it does not establish trust. B7 permissions remain independent.
-2. Both CAPS messages are exactly 11 bytes. Version 2 uses bit `tag − 1` in `record_caps`. The current offer is `0x000003F7` (tags 1–3 and 5–10). `feature_caps` is zero. The phone replies with the intersection. Each side masks unknown bits and treats workout tags 5–7 as a group: clear all three unless all three are supported. Capabilities describe wire support only. HealthKit consent and successful persistence still govern ACKs.
+2. Both CAPS messages are exactly 11 bytes. Version 2 uses bit `tag − 1` in `record_caps`. The 2.2 offer is `0x000007F7` (tags 1–3 and 5–11). Version 2.1 supports `0x000003F7`; tag 11 requires explicit agreement on bit `0x400`. `feature_caps` is zero. The phone replies with the intersection. Each side masks unknown bits and treats workout tags 5–7 as a group: clear all three unless all three are supported. Capabilities describe wire support only. HealthKit consent and successful persistence still govern ACKs.
 3. The watch accepts a matching version 2 reply during the CAPS write or within five seconds of write completion. Ignore unknown commands, malformed frames, unsupported versions and late replies. On write failure or timeout use `0x000000F7` (tags 1–3 and 5–8). A valid zero intersection permits no records. Skip unsupported rows without ACK or deletion so later supported rows can progress. Retry held rows on a new handshake, subject to normal retention.
-4. A v1.1 watch sends HELLO alone and may already send tags 9/10. The phone continues accepting those records on that path. A v2 watch with a v1.1 phone conservatively holds tags 9/10 because HELLO cannot advertise them. Upgrade both apps for full transfer.
+4. A v1.1 watch sends HELLO alone and may already send tags 9/10. The phone continues accepting those records on that path, with tag 11 excluded. A v2 watch with a v1.1 phone conservatively holds tags 9–11 because HELLO cannot advertise them. Upgrade both apps for full transfer.
 
 CAPS_REPLY has no attempt ID. After timeout or CAPS write failure, retries on that B5 subscription send HELLO alone and retain the fallback mask. Resubscribe to negotiate again.
 
-Both suites consume [shared synthetic control vectors](fixtures/wire-v2.json). `valid` describes strict decoding before capability masking.
+Both suites consume [shared synthetic control vectors](fixtures/wire-v2.json) and [B6 batches](fixtures/records-v2.json). `valid` describes strict decoding before capability masking.
 
 ### Watch selection and ownership
 
@@ -154,8 +157,7 @@ Validate both apps from the same revision. Test mixed versions separately in eac
   **suppressed** in favour of passive motion records, to avoid double counting.
   Only cycling and swimming workouts carry distance. Passive distance is mapped
   to walking/running; attribution needs physical verification during other exercise.
-- **Sleep:** **actual sleep stages only** (SLEEP tag 3 from measured stage data).
-  No inferred stages; SLEEP_SUMMARY (tag 4) is not produced from inference.
+- **Sleep:** measured stages use tag 3. Health Services ASLEEP intervals use tag 11. Never synthesize stages, wake times from missing data, or tag 4 summaries. On iPhone, measured awake periods exclude overlapping detected sleep before calculating asleep time and overnight heart rate. Combine overlapping spans by union. Group gaps up to two hours without counting the gaps as sleep. Use the longest session of at least three hours per local wake day for nights. Calendar totals split at midnight and include shorter periods. Heart samples belong to half-open asleep intervals `[start, end)`.
 - **Routes:** only routes already available to the app are imported. No new route
   fetches are performed for import.
 - **Health Connect availability:** provider availability on the watch is **uncertain**
@@ -171,11 +173,19 @@ outgoing rows. Interval steps are preferred. Daily steps, distance and floors re
 on the first fresh point after restart or local midnight. A same-day restart retains
 the prior high-water mark against downward corrections.
 
+Room v3 adds a local summary table in the same database. Passive records, their
+summaries and changed checkpoints commit together. The summary table has a unique
+index on kind, start and end. Acknowledgements affect only the transport queue.
+Summaries expire after 48 hours for heart rate and 14 days for activity and sleep.
+The open sleep checkpoint survives a process restart. Permission loss or a change
+in boot time discards an unfinished interval. Only explicit PASSIVE or EXERCISE
+transitions close ASLEEP. Unknown, duplicate and stale transitions never create a wake.
+
 The collector compares checkpoints with the last committed Room rows. Outgoing records always participate in the transaction, even when no checkpoint changed. Failed checkpoint-only writes remain dirty until retried on the next collector tick. Health Connect checks candidate session IDs in indexed batches of up to 500 and retains the full seen-ID ledger. Each transfer batch marks skipped and offered IDs together; only offered IDs can be deleted by an exact ACK. A sweep reset clears non-null sent marks only.
 
 ## Risks
 
-- Mixed-version behavior needs hardware validation. A lost reply can defer tags 9/10 until the next handshake; held rows still expire after 14 days.
+- Mixed-version behavior needs hardware validation. A lost reply can defer tags 9–11 until the next handshake; held rows still expire after 14 days.
 - Battery and recovery latency are unmeasured. A record larger than MTU minus 3 stays queued until a compatible connection or expiry. New HR/GPS chunks fit a 182-byte payload.
 - Counter rebaseline on restart or midnight can omit activity during downtime or counter reset.
 - Health Connect provider availability uncertain; sources may be missing on some watches.

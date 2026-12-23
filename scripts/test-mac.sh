@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 scripts/check.py
+python3 -B -m unittest discover -s tools/health-mcp
 if [ -z "${ANDROID_HOME:-}" ]; then export ANDROID_HOME="$HOME/Library/Android/sdk"; fi
 if [ -z "${JAVA_HOME:-}" ]; then export JAVA_HOME="$(/usr/libexec/java_home -v 17)"; fi
 (cd wearos-app && ./gradlew testDebugUnitTest assembleDebug)

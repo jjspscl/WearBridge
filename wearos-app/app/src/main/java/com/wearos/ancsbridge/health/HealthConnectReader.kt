@@ -168,6 +168,8 @@ class HealthConnectReader(
         pollJob = scope.launch(Dispatchers.Default) {
             while (isActive) {
                 try {
+                    // Re-evaluate on bridge startup. Watches without a provider need no polling timer.
+                    if (HealthConnectClient.getSdkStatus(context) != HealthConnectClient.SDK_AVAILABLE) return@launch
                     pollOnce()
                 } catch (e: CancellationException) {
                     throw e
@@ -187,10 +189,9 @@ class HealthConnectReader(
     private suspend fun pollOnce() {
         // getOrCreate throws when the provider is unavailable; runCatching turns
         // that into a null client (supported API surface only).
-        val hc = client ?: runCatching { HealthConnectClient.getOrCreate(context) }
-            .getOrNull()?.also { client = it }
+        val hc = client ?: runCatching { HealthConnectClient.getOrCreate(context) }.getOrNull()?.also { client = it }
         if (hc == null) {
-            Log.i(TAG, "Health Connect unavailable on this device — sleep/workouts not collected")
+            Log.i(TAG, "Health Connect unavailable — skipping staged sleep and workouts")
             return
         }
 

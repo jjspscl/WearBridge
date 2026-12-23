@@ -7,6 +7,16 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		EB2211110000000000000001 /* HealthNights.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2222220000000000000001 /* HealthNights.swift */; };
+		EB2211110000000000000002 /* HealthDetails.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2222220000000000000002 /* HealthDetails.swift */; };
+		EB2211110000000000000003 /* SleepCoach.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2222220000000000000003 /* SleepCoach.swift */; };
+		EB2211110000000000000004 /* CoachStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2222220000000000000004 /* CoachStore.swift */; };
+		EB2211110000000000000005 /* SleepCoachView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2222220000000000000005 /* SleepCoachView.swift */; };
+		EB2211110000000000000006 /* HealthExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2222220000000000000006 /* HealthExport.swift */; };
+		EB2211110000000000000007 /* HealthExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2222220000000000000007 /* HealthExportView.swift */; };
+		EB2211110000000000000008 /* HealthSleepTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2222220000000000000008 /* HealthSleepTests.swift */; };
+		EB2211110000000000000009 /* HealthExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2222220000000000000009 /* HealthExportTests.swift */; };
+		EB221111000000000000000A /* SleepCoachTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB222222000000000000000A /* SleepCoachTests.swift */; };
 		D9AB11110000000000000005 /* RouteTrace.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9AB22220000000000000005 /* RouteTrace.swift */; };
 		D9AB11110000000000000006 /* WorkoutRouteReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9AB22220000000000000006 /* WorkoutRouteReader.swift */; };
 		D9AB11110000000000000007 /* WorkoutRouteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9AB22220000000000000007 /* WorkoutRouteView.swift */; };
@@ -80,6 +90,16 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		EB2222220000000000000001 /* HealthNights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthNights.swift; sourceTree = "<group>"; };
+		EB2222220000000000000002 /* HealthDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthDetails.swift; sourceTree = "<group>"; };
+		EB2222220000000000000003 /* SleepCoach.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepCoach.swift; sourceTree = "<group>"; };
+		EB2222220000000000000004 /* CoachStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachStore.swift; sourceTree = "<group>"; };
+		EB2222220000000000000005 /* SleepCoachView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepCoachView.swift; sourceTree = "<group>"; };
+		EB2222220000000000000006 /* HealthExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthExport.swift; sourceTree = "<group>"; };
+		EB2222220000000000000007 /* HealthExportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthExportView.swift; sourceTree = "<group>"; };
+		EB2222220000000000000008 /* HealthSleepTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthSleepTests.swift; sourceTree = "<group>"; };
+		EB2222220000000000000009 /* HealthExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealthExportTests.swift; sourceTree = "<group>"; };
+		EB222222000000000000000A /* SleepCoachTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepCoachTests.swift; sourceTree = "<group>"; };
 		D9AB22220000000000000005 /* RouteTrace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteTrace.swift; sourceTree = "<group>"; };
 		D9AB22220000000000000006 /* WorkoutRouteReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutRouteReader.swift; sourceTree = "<group>"; };
 		D9AB22220000000000000007 /* WorkoutRouteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutRouteView.swift; sourceTree = "<group>"; };
@@ -182,6 +202,9 @@
 				BE26FD7165900DB79D1EAA05 /* ContentView.swift */,
 				926709A8DA80CA9A3D795E25 /* HealthSyncCard.swift */,
 				D9AB22220000000000000003 /* HealthDashboard.swift */,
+				EB2222220000000000000002 /* HealthDetails.swift */,
+				EB2222220000000000000005 /* SleepCoachView.swift */,
+				EB2222220000000000000007 /* HealthExportView.swift */,
 				D9AB22220000000000000007 /* WorkoutRouteView.swift */,
 				03B56BE4BCAB856A9AFE50DB /* HowItWorksView.swift */,
 				0C4E6DA939E59F8521934572 /* QuickReplySettingsView.swift */,
@@ -229,6 +252,9 @@
 				5DAFE504FCCF42292D6F4FE8 /* AncsBridgeTests.swift */,
 				E5C424526FD5854D77A9A6FD /* HealthTLVTests.swift */,
 				D9AB22220000000000000004 /* HealthHistoryTests.swift */,
+				EB2222220000000000000008 /* HealthSleepTests.swift */,
+				EB2222220000000000000009 /* HealthExportTests.swift */,
+				EB222222000000000000000A /* SleepCoachTests.swift */,
 				D9AB22220000000000000008 /* WorkoutRouteTests.swift */,
 			);
 			path = AncsBridgeTests;
@@ -261,6 +287,10 @@
 				44ABF7EEC7E05D1F959C7838 /* HealthKitWriter.swift */,
 				D9AB22220000000000000001 /* HealthHistory.swift */,
 				D9AB22220000000000000002 /* HealthHistoryReader.swift */,
+				EB2222220000000000000001 /* HealthNights.swift */,
+				EB2222220000000000000003 /* SleepCoach.swift */,
+				EB2222220000000000000004 /* CoachStore.swift */,
+				EB2222220000000000000006 /* HealthExport.swift */,
 				D9AB22220000000000000005 /* RouteTrace.swift */,
 				D9AB22220000000000000006 /* WorkoutRouteReader.swift */,
 				3CDE9D700281B6E0D5267605 /* HealthSyncManager.swift */,
@@ -399,6 +429,13 @@
 				D9AB11110000000000000001 /* HealthHistory.swift in Sources */,
 				D9AB11110000000000000002 /* HealthHistoryReader.swift in Sources */,
 				D9AB11110000000000000003 /* HealthDashboard.swift in Sources */,
+				EB2211110000000000000001 /* HealthNights.swift in Sources */,
+				EB2211110000000000000002 /* HealthDetails.swift in Sources */,
+				EB2211110000000000000003 /* SleepCoach.swift in Sources */,
+				EB2211110000000000000004 /* CoachStore.swift in Sources */,
+				EB2211110000000000000005 /* SleepCoachView.swift in Sources */,
+				EB2211110000000000000006 /* HealthExport.swift in Sources */,
+				EB2211110000000000000007 /* HealthExportView.swift in Sources */,
 				D9AB11110000000000000005 /* RouteTrace.swift in Sources */,
 				D9AB11110000000000000006 /* WorkoutRouteReader.swift in Sources */,
 				D9AB11110000000000000007 /* WorkoutRouteView.swift in Sources */,
@@ -426,6 +463,9 @@
 				F11700000000000000000002 /* ToolFrameTests.swift in Sources */,
 				A4E80E43CAB2EB1050FAE2EC /* HealthTLVTests.swift in Sources */,
 				D9AB11110000000000000004 /* HealthHistoryTests.swift in Sources */,
+				EB2211110000000000000008 /* HealthSleepTests.swift in Sources */,
+				EB2211110000000000000009 /* HealthExportTests.swift in Sources */,
+				EB221111000000000000000A /* SleepCoachTests.swift in Sources */,
 				D9AB11110000000000000008 /* WorkoutRouteTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -450,8 +490,8 @@
 				CODE_SIGN_ENTITLEMENTS = WatchStatus/WatchStatus.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = WatchStatus/Info.plist;
-				MARKETING_VERSION = 2.1.0;
-				CURRENT_PROJECT_VERSION = 4;
+				MARKETING_VERSION = 2.2.0;
+				CURRENT_PROJECT_VERSION = 5;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID).status";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -468,8 +508,8 @@
 				CODE_SIGN_ENTITLEMENTS = WatchStatus/WatchStatus.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				INFOPLIST_FILE = WatchStatus/Info.plist;
-				MARKETING_VERSION = 2.1.0;
-				CURRENT_PROJECT_VERSION = 4;
+				MARKETING_VERSION = 2.2.0;
+				CURRENT_PROJECT_VERSION = 5;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID).status";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -640,13 +680,13 @@
 				CODE_SIGN_ENTITLEMENTS = AncsBridge/AncsBridge.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				INFOPLIST_FILE = "AncsBridge/Info-Generated.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.1.0;
+				MARKETING_VERSION = 2.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.9;
@@ -663,13 +703,13 @@
 				CODE_SIGN_ENTITLEMENTS = AncsBridge/AncsBridge.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				INFOPLIST_FILE = "AncsBridge/Info-Generated.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 2.1.0;
+				MARKETING_VERSION = 2.2.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(WEARBRIDGE_BUNDLE_ID)";
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.9;

@@ -175,14 +175,14 @@ final class HealthHistoryTests: XCTestCase {
         XCTAssertEqual(buckets.last?.value, 20)
     }
 
-    func testOnlyMeasuredAsleepStagesContribute() {
-        for stage in [HKCategoryValueSleepAnalysis.asleepCore, .asleepDeep, .asleepREM] {
-            XCTAssertTrue(HealthHistoryReader.isSleepStage(stage.rawValue))
-        }
+    func testDetectedSleepHasNoMeasuredStage() {
+        XCTAssertEqual(HealthHistoryReader.measuredStage(HKCategoryValueSleepAnalysis.asleepCore.rawValue), .light)
+        XCTAssertEqual(HealthHistoryReader.measuredStage(HKCategoryValueSleepAnalysis.asleepDeep.rawValue), .deep)
+        XCTAssertEqual(HealthHistoryReader.measuredStage(HKCategoryValueSleepAnalysis.asleepREM.rawValue), .rem)
         for stage in [HKCategoryValueSleepAnalysis.inBed, .awake, .asleepUnspecified] {
-            XCTAssertFalse(HealthHistoryReader.isSleepStage(stage.rawValue))
+            XCTAssertNil(HealthHistoryReader.measuredStage(stage.rawValue))
         }
-        XCTAssertFalse(HealthHistoryReader.isSleepStage(255))
+        XCTAssertNil(HealthHistoryReader.measuredStage(255))
     }
 
     func testMonthlyBucketsUseLocalMonthStarts() {
@@ -299,6 +299,22 @@ final class HealthHistoryTests: XCTestCase {
         XCTAssertEqual(buckets.count, 2)
         XCTAssertNil(buckets[0].value)
         XCTAssertEqual(buckets[1].value, 70)
+    }
+
+    func testDetectedSampleRoundTripsWithoutInventingStages() async throws {
+        let sample = HealthKitWriter.detectedSleepSample(startMs: 1_700_000_000_000, endMs: 1_700_028_800_000,
+                                                         recordId: 42, nonce: nonce)
+        XCTAssertEqual(sample.value, HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue)
+        XCTAssertEqual(sample.metadata?[HealthKitWriter.sourceLabelKey] as? String, "Detected by watch")
+        XCTAssertEqual(sample.metadata?[HKMetadataKeySyncIdentifier] as? String, id(42))
+        XCTAssertEqual(sample.endDate.timeIntervalSince(sample.startDate), 28_800)
+        let reader = HealthHistoryReader(available: true) { type, _, _ in
+            .init(samples: type == HKCategoryType(.sleepAnalysis) ? [sample] : [])
+        }
+        let result = try await reader.load(nonce: nonce, interval: DateInterval(start: sample.startDate, end: sample.endDate))
+        XCTAssertEqual(result.samples.count, 1)
+        XCTAssertEqual(result.samples.first?.detected, true)
+        XCTAssertNil(result.samples.first?.stage)
     }
 
     func testReaderFiltersPagesAndIsolatesUnavailableMetrics() async throws {

@@ -19,6 +19,8 @@ enum HealthRecordType: UInt8, CaseIterable {
     case workoutHrStream = 6
     case workoutGps = 7
     case battery = 8
+    /// Watch-detected sleep (Health Services ASLEEP). Imported as asleepUnspecified only.
+    case detectedSleep = 11
 }
 
 // MARK: - Record payloads
@@ -59,6 +61,7 @@ enum HealthRecordPayload {
     case workoutHrStream(samples: [(timestampMs: Int64, bpm: UInt16)])
     case workoutGps(points: [GpsPoint])
     case battery(percent: UInt8, timestampMs: Int64)
+    case detectedSleep(startMs: Int64, endMs: Int64, source: UInt8)
 }
 
 struct HealthRecord {
@@ -106,8 +109,13 @@ enum HealthCapabilities {
     /// Protocol version this iOS build negotiates. Peers on other versions
     /// (including legacy builds that never send CAPS) keep the legacy behaviour.
     static let protocolVersion: UInt16 = 2
-    /// Tags 1-3, 5-7 and 8-10 are supported; tag 4 is excluded.
-    static let supportedRecordCaps: UInt32 = 0x3F7
+    /// Tags 1-3, 5-11 supported; tag 4 is excluded. Tag 11 (bit 0x400) is
+    /// only imported when the watch offers it in CAPS.
+    static let supportedRecordCaps: UInt32 = 0x7F7
+    /// HELLO without a CAPS agreement: tags 1-3, 5-10 (tag 11 excluded).
+    static let helloOnlyRecordCaps: UInt32 = 0x3F7
+    /// Explicit agreement bit for tag 11 (DETECTED_SLEEP).
+    static let detectedSleepBit: UInt32 = 1 << 10
     /// Tags 5-7 (workout header, HR stream, GPS) must be all present or all absent.
     static let workoutGroupMask: UInt32 = (1 << 4) | (1 << 5) | (1 << 6)
 
@@ -225,6 +233,7 @@ enum HealthTLVError: Error, Equatable {
     case trailingBytes(Int)
     case unknownRecordType(UInt8)
     case badControlMessage
+    case invalidDetectedSleep
 }
 
 // MARK: - Byte reader (little-endian)
@@ -421,6 +430,18 @@ enum HealthTLVDecoder {
             let percent = try r.readU8()
             let timestampMs = Int64(bitPattern: try r.readU64())
             parsed = .battery(percent: percent, timestampMs: timestampMs)
+        case .detectedSleep:
+            // Exact length: record_id + start u64 + end u64 + source u8 = 25 bytes.
+            guard payload.count == 25 else { throw HealthTLVError.invalidDetectedSleep }
+            let startMs = Int64(bitPattern: try r.readU64())
+            let endMs = Int64(bitPattern: try r.readU64())
+            let source = try r.readU8()
+            // Positive signed IDs and timestamps, 1 ms ..= 24 h, known source only.
+            guard recordId > 0, recordId < Int64.max, startMs > 0, endMs > startMs, endMs - startMs <= 86_400_000,
+                  source == 1 else {
+                throw HealthTLVError.invalidDetectedSleep
+            }
+            parsed = .detectedSleep(startMs: startMs, endMs: endMs, source: source)
         }
         guard r.remaining == 0 else {
             throw HealthTLVError.trailingBytes(r.remaining)

@@ -31,7 +31,7 @@ Design targets for the [v2.0 milestone](wearbridge-v2-handoff.md). Compare with 
 - Native SwiftUI controls. Use system Liquid Glass surfaces for tab bars, toolbars and sheets; do not stack custom glass on glass.
 - SF Symbols for all icons, with labels for VoiceOver.
 - Accents: system blue for primary actions and links; teal for health/saved data. Never use colour alone to show state; pair with text and symbols.
-- Use Swift Charts for daily through yearly trends where records exist. Show goals, workouts, routes and measured sleep stages with source and date. Offer a text summary and accessible values. Keep HealthKit read access optional and avoid treating missing data as proof of denied permission.
+- Use Swift Charts for daily through yearly trends where records exist. Show goals, workouts, routes and sleep (measured stages when supplied, otherwise "Detected by watch") with source and date. Offer a text summary and accessible values. Keep HealthKit read access optional and avoid treating missing data as proof of denied permission.
 
 ### Widgets and Live Activities
 
@@ -88,6 +88,21 @@ Freshness thresholds and retry copy must match the sync timings in `HANDOFF.md` 
 - Stop camera access when the preview closes or the app backgrounds. Ringing can continue until Stop, disconnect, revocation or timeout; background notification delivery depends on system settings.
 - Selected contacts stay in memory for the session; nothing is written to disk by the UI.
 - No reliable incoming number is available; do not show caller matching UI.
+
+## v2.2 Health guidance
+
+Planned behaviour; verify on hardware before relying on it.
+
+- **Cards:** on iPhone open Today, Last night, Heart, Workouts or Coach. The watch hub covers local activity, detected sleep and heart rate. Use a chart selection and a text alternative. Missing days stay empty.
+- **Sleep copy:** measured stages when the provider supplies them; otherwise "Detected by watch" with no stages. Never infer stages, wake times or scores from missing data. Keep the two as separate rows.
+- **Coach eligibility:** at least 3 completed nights in the last 14 days. Show progress until eligible. The offline plan runs 4–8 weeks.
+- **Consent reminders:** optional iOS local notifications with generic wording by default. Keep controls and deletion available in Coach when eligibility drops.
+- **No built-in key:** neither the offline coach nor the read-only connector needs an API key. Warn before sharing that Codex sends results to OpenAI.
+- **Daily JSON preview:** private. Share only on explicit tap. Summaries only; no raw samples or device identifiers.
+- **Optional read-only connector:** off by default. See [tools/health-mcp/README.md](../../tools/health-mcp/README.md).
+- **Tiles and complications:** Health surfaces show by default when connected. Hide from the watch hub; request an immediate refresh when visibility changes.
+- **Developer probe (optional, separate build):** count-only, enabled with `-PwithHealthProbe` and `:probe:assembleDebug`. Start counts, stop after an overnight run, then remove the build.
+- **HRV (developer-only):** gated by the local SDK. Acceptance: within 3 percentage points of a matched overnight baseline. **SpO₂:** deferred; no UI.
 
 ## v2.1 planned cleanup
 

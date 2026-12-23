@@ -5,7 +5,7 @@ import HealthKit
 ///
 /// Only objects written by this app are considered (HKSource.default()), so no
 /// additional read authorization prompt is needed. Every query is bounded by the
-/// requested interval. Heart rate is limited to the last 24 h of the interval.
+/// requested interval. The default heart-rate query covers the last 24 h.
 /// Per-metric failures are isolated and reported as `unavailable` without raw
 /// error details.
 final class HealthHistoryReader {
@@ -46,7 +46,13 @@ final class HealthHistoryReader {
 
     /// Loads history for `interval`, keeping only sync IDs that belong to
     /// `nonce` (see `HistorySummary.matches`). Throws only on cancellation.
-    func load(nonce: UInt32, interval: DateInterval) async throws -> HistoryResult {
+    func load(nonce: UInt32, interval: DateInterval, includeHeartSeries: Bool = false) async throws -> HistoryResult {
+        try await load(nonce: nonce, interval: interval, heartSeries: includeHeartSeries ? interval : nil)
+    }
+
+    /// `heartSeries`: every heart sample inside that window (oldest first, bounded by the caller).
+    /// nil fetches only the latest 24 h of heart rate.
+    func load(nonce: UInt32, interval: DateInterval, heartSeries: DateInterval?) async throws -> HistoryResult {
         var result = HistoryResult()
         guard available else {
             result.unavailable = Set(HistoryMetric.allCases)
@@ -60,9 +66,14 @@ final class HealthHistoryReader {
                 case .steps, .flights, .meters:
                     result.samples += try await quantitySamples(metric, nonce: nonce, interval: interval)
                 case .sleep:
+                    // Staged, detected and awake samples share one bounded query.
                     result.samples += try await sleepSamples(nonce: nonce, interval: interval)
+                case .awake:
+                    break
                 case .heartRate:
-                    if let latest = try await latestHeartRate(nonce: nonce, interval: interval) {
+                    if let window = heartSeries {
+                        result.samples += try await heartSamples(nonce: nonce, window: window)
+                    } else if let latest = try await latestHeartRate(nonce: nonce, interval: interval) {
                         result.samples.append(latest)
                     }
                 case .workouts:
@@ -73,6 +84,7 @@ final class HealthHistoryReader {
             } catch {
                 if Task.isCancelled { throw CancellationError() }
                 result.unavailable.insert(metric)
+                if metric == .sleep { result.unavailable.insert(.awake) }
             }
         }
         try Task.checkCancellation()
@@ -110,15 +122,42 @@ final class HealthHistoryReader {
         return raw.compactMap { sample -> HistorySample? in
             guard let category = sample as? HKCategorySample,
                   let syncID = Self.syncID(of: category),
-                  Self.isSleepStage(category.value) else { return nil }
+                  let stage = HKCategoryValueSleepAnalysis(rawValue: category.value) else { return nil }
+            let metric: HistoryMetric
+            var detected = false
+            let sleepStage = Self.measuredStage(stage.rawValue)
+            switch stage {
+            case .asleepUnspecified: metric = .sleep; detected = true
+            case .awake: metric = .awake
+            default:
+                guard sleepStage != nil else { return nil }
+                metric = .sleep
+            }
             return HistorySample(
                 syncID: syncID,
-                metric: .sleep,
+                metric: metric,
                 start: category.startDate,
                 end: category.endDate,
-                value: 0
+                value: 0,
+                detected: detected,
+                stage: sleepStage
             )
         }
+    }
+
+    /// Every bounded heart-rate sample in `window`, oldest first (sleep curves, bounded to 31 days).
+    private func heartSamples(nonce: UInt32, window: DateInterval) async throws -> [HistorySample] {
+        let raw = try await fetch(HKQuantityType(.heartRate), interval: window, nonce: nonce, metric: .heartRate)
+        let bpmUnit = HKUnit.count().unitDivided(by: .minute())
+        return raw.compactMap { sample -> HistorySample? in
+            guard let quantity = sample as? HKQuantitySample,
+                  (window.start..<window.end).contains(quantity.startDate),
+                  let syncID = Self.syncID(of: quantity) else { return nil }
+            let bpm = quantity.quantity.doubleValue(for: bpmUnit)
+            guard bpm.isFinite, bpm > 0 else { return nil }
+            return HistorySample(syncID: syncID, metric: .heartRate, start: quantity.startDate,
+                                 end: quantity.endDate, value: bpm)
+        }.sorted { $0.start < $1.start }
     }
 
     /// Only the last 24 h of the interval are queried; the newest matching
@@ -199,11 +238,13 @@ final class HealthHistoryReader {
         sample.metadata?[HKMetadataKeySyncIdentifier] as? String
     }
 
-    static func isSleepStage(_ value: Int) -> Bool {
-        guard let stage = HKCategoryValueSleepAnalysis(rawValue: value) else { return false }
+    static func measuredStage(_ value: Int) -> HistorySleepStage? {
+        guard let stage = HKCategoryValueSleepAnalysis(rawValue: value) else { return nil }
         switch stage {
-        case .asleepCore, .asleepDeep, .asleepREM: return true
-        default: return false
+        case .asleepCore: return .light
+        case .asleepDeep: return .deep
+        case .asleepREM: return .rem
+        default: return nil
         }
     }
 

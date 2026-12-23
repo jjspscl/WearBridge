@@ -43,7 +43,7 @@ internal val STARTUP_REQUIRED_PERMISSIONS = listOf(
 internal fun canStartBridge(granted: (String) -> Boolean): Boolean = STARTUP_REQUIRED_PERMISSIONS.all(granted)
 
 internal fun shortcutPage(page: String?, legacyTools: Boolean): String = when (page) {
-    "camera", "find", "status" -> page
+    "camera", "find", "status", "health_hub", "sleep" -> page
     null -> if (legacyTools) "tools" else "home"
     else -> "home"
 }
@@ -187,7 +187,7 @@ class MainActivity : ComponentActivity() {
     private fun requestHealthConnectPermissions() {
         lifecycleScope.launch {
             try {
-                // getOrCreate throws when Health Connect is unavailable, handled by the catch.
+                if (HealthConnectClient.getSdkStatus(this@MainActivity) != HealthConnectClient.SDK_AVAILABLE) return@launch
                 val client = HealthConnectClient.getOrCreate(this@MainActivity)
                 val permissions = mutableSetOf(
                     HealthPermission.getReadPermission(SleepSessionRecord::class),

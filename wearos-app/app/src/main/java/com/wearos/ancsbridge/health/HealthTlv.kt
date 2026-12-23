@@ -22,6 +22,13 @@ object HealthTlv {
     const val TYPE_WORKOUT_HR_STREAM = 6
     const val TYPE_WORKOUT_GPS = 7
     const val TYPE_BATTERY = 8
+    const val TYPE_DETECTED_SLEEP = 11
+
+    /** DETECTED_SLEEP source: Wear OS Health Services. The only accepted value. */
+    const val SOURCE_HEALTH_SERVICES = 1
+
+    /** Longest detected sleep interval the wire accepts (contract: duration ≤ 24 h). */
+    const val MAX_DETECTED_SLEEP_MS = 24L * 60 * 60 * 1000
 
     // Sleep stages (contract value table)
     const val SLEEP_AWAKE = 0
@@ -74,8 +81,12 @@ object HealthTlv {
     /** CAPS/CAPS_REPLY version this build speaks. Other versions are ignored. */
     const val CAPS_VERSION = 2
 
-    /** Watch record caps: bit (tag − 1) per record type; tags 1,2,3,5,6,7,8,9,10 (tag 4 excluded). */
-    const val CAPS_RECORD_CAPS = 0x3F7L
+    /**
+     * Watch record caps offer (2.2): bit (tag − 1) per record type; tags 1–3 and 5–11
+     * (tag 4 excluded). Tag 11 is bit 0x400. A phone may still reply with only the
+     * intersection it accepts.
+     */
+    const val CAPS_RECORD_CAPS = 0x7F7L
 
     /** Legacy record caps used when no usable CAPS_REPLY arrives. */
     const val LEGACY_RECORD_CAPS = 0xF7L
@@ -207,6 +218,21 @@ object HealthTlv {
         override val type get() = TYPE_BATTERY
     }
 
+    /** Asleep interval detected by Health Services (tag 11). Never carries stages. */
+    data class DetectedSleep(
+        override val recordId: Long,
+        val startEpochMs: Long,
+        val endEpochMs: Long,
+        val source: Int = SOURCE_HEALTH_SERVICES
+    ) : WireRecord() {
+        override val type get() = TYPE_DETECTED_SLEEP
+    }
+
+    /** True when a DETECTED_SLEEP interval satisfies the contract (ID, ordering, range, duration, source). */
+    fun isValidDetectedSleep(recordId: Long, startMs: Long, endMs: Long, source: Int): Boolean =
+        recordId in 1 until Long.MAX_VALUE && startMs > 0 && endMs > startMs &&
+            endMs - startMs <= MAX_DETECTED_SLEEP_MS && source == SOURCE_HEALTH_SERVICES
+
     // ---- Control messages --------------------------------------------------
 
     sealed class ControlMessage {
@@ -293,6 +319,10 @@ object HealthTlv {
         is Battery -> ByteWriter(17).apply {
             u64(record.recordId); u8(record.percent); u64(record.timestampMs)
         }
+        is DetectedSleep -> ByteWriter(25).apply {
+            require(isValidDetectedSleep(record.recordId, record.startEpochMs, record.endEpochMs, record.source))
+            u64(record.recordId); u64(record.startEpochMs); u64(record.endEpochMs); u8(record.source)
+        }
     }.toByteArray()
 
     /**
@@ -343,6 +373,7 @@ object HealthTlv {
         is WorkoutHrStream -> 9 + record.samples.size * 10
         is WorkoutGps -> 9 + record.points.size * 20
         is Battery -> 17
+        is DetectedSleep -> 25
     }
 
     // ---- Control encoding (watch → iOS) --------------------------------------
@@ -484,6 +515,15 @@ object HealthTlv {
                 WorkoutGps(recordId, (0 until pointCount).map { GpsPoint(r.i32(), r.i32(), r.f32(), r.u64()) })
             }
             TYPE_BATTERY -> Battery(recordId, r.u8(), r.u64())
+            TYPE_DETECTED_SLEEP -> {
+                val start = r.u64()
+                val end = r.u64()
+                val source = r.u8()
+                if (!isValidDetectedSleep(recordId, start, end, source)) {
+                    throw CodecException("invalid detected sleep")
+                }
+                DetectedSleep(recordId, start, end, source)
+            }
             else -> throw CodecException("unknown record type $type")
         }.also { if (r.remaining() != 0) throw CodecException("trailing bytes in payload of type $type") }
     }

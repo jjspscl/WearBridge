@@ -33,6 +33,7 @@ struct ContentView: View {
             Tab("Settings", systemImage: "gearshape", value: SectionTab.settings) { SettingsView() }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .background(CoachSelection(directory: viewModel.peripheralManager.directory))
         .tabViewBottomAccessory {
             WatchAccessory(manager: viewModel.peripheralManager, health: viewModel.peripheralManager.healthSyncManager) {
                 watches = true
@@ -62,6 +63,21 @@ struct ContentView: View {
             navigationRequest = UUID()
             tab = .tools
         }
+    }
+}
+
+private struct CoachSelection: View {
+    @ObservedObject var directory: WatchDirectory
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        Color.clear
+            .onChange(of: directory.selected?.nonce, initial: true) { _, nonce in
+                CoachReminders.refresh(nonce: nonce)
+            }
+            .onChange(of: phase) { _, next in
+                if next == .active { CoachReminders.refresh(nonce: directory.selected?.nonce) }
+            }
     }
 }
 

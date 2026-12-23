@@ -635,4 +635,83 @@ class HealthTransferTest {
         assertEquals("already negotiated: no duplicate CAPS", 1, store.capsCount())
         assertEquals(listOf(listOf(1L), listOf(1L)), store.dataBatches())
     }
+
+    // ---- DETECTED_SLEEP (tag 11) negotiation: held until agreed, then retried ----
+
+    private fun detectedSleep(id: Long) = HealthRecordEntity(
+        recordId = id, type = HealthTlv.TYPE_DETECTED_SLEEP,
+        startEpochMs = 1_700_000_000_000L, endEpochMs = 1_700_028_800_000L, value = 0.0
+    )
+
+    @Test
+    fun offerIncludesTagElevenAndAgreedPeerReceivesIt() = runTest {
+        val store = FakeStore()
+        store.capsAnswer = { it.capsReply(reply(0x7F7L)) }
+        store.rows += listOf(hr(1), detectedSleep(2))
+        val transfer = store.transfer(backgroundScope, fullBatch)
+        backgroundScope.launch { transfer.run() }
+        runCurrent()
+
+        val caps = store.writes.single { (it.second[0].toInt() and 0xFF) == HealthTlv.CMD_CAPS }.second
+        assertEquals(HealthTlv.ControlMessage.Caps(2, 0x7F7L, 0L), HealthTlv.decodeControl(caps))
+        assertEquals(listOf(listOf(1L, 2L)), store.dataBatches())
+        transfer.ack(listOf(1L, 2L))
+        assertEquals(listOf(listOf(1L, 2L)), store.deletes)
+        assertTrue(store.rows.isEmpty())
+    }
+
+    @Test
+    fun peerWithoutTagElevenHoldsDetectedSleepAndKeepsRowQueued() = runTest {
+        val store = FakeStore()
+        store.capsAnswer = { it.capsReply(reply(0x3F7L)) }
+        store.rows += listOf(hr(1), detectedSleep(2))
+        val transfer = store.transfer(backgroundScope, fullBatch)
+        backgroundScope.launch { transfer.run() }
+        runCurrent()
+
+        assertEquals(listOf(listOf(1L)), store.dataBatches())
+        // The sweep marks held IDs to advance the cursor but they are never eligible for ACK.
+        transfer.ack(listOf(1L, 2L))
+        assertEquals(listOf(2L), store.rows.map { it.recordId })
+        assertEquals(listOf(listOf(1L)), store.deletes)
+    }
+
+    @Test
+    fun heldDetectedSleepIsRetriedOnlyOnNewHandshakeWithAgreement() = runTest {
+        val store = FakeStore()
+        store.capsAnswer = { it.capsReply(reply(0x3F7L)) }
+        store.rows += listOf(hr(1), detectedSleep(2))
+        val first = store.transfer(backgroundScope, fullBatch)
+        backgroundScope.launch { first.run() }
+        runCurrent()
+        first.ack(listOf(1L))
+
+        // Manual retry on the same subscription cannot change the mask.
+        first.requestSync()
+        advanceTimeBy(30)
+        runCurrent()
+        assertTrue("no tag 11 without a new agreement", store.dataBatches().none { 2L in it })
+
+        // Replacement subscription negotiates again and the peer now agrees.
+        store.capsAnswer = { it.capsReply(reply(0x7F7L)) }
+        val second = store.transfer(backgroundScope, fullBatch)
+        backgroundScope.launch { second.run() }
+        runCurrent()
+        assertEquals(2, store.helloCount())
+        assertTrue(store.dataBatches().last().contains(2L))
+        second.ack(listOf(2L))
+        assertTrue(store.rows.none { it.recordId == 2L })
+    }
+
+    @Test
+    fun legacyHelloOnlyPeerHoldsDetectedSleep() = runTest {
+        val store = FakeStore()
+        store.capsWriteOk = false // no CAPS reply: legacy mask 0xF7 applies
+        store.rows += listOf(hr(1), detectedSleep(2))
+        val transfer = store.transfer(backgroundScope, fullBatch)
+        backgroundScope.launch { transfer.run() }
+        runCurrent()
+        assertEquals(listOf(listOf(1L)), store.dataBatches())
+        assertEquals(listOf(1L, 2L), store.rows.map { it.recordId })
+    }
 }

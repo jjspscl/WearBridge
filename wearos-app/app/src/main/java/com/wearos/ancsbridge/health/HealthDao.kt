@@ -156,6 +156,42 @@ interface HealthDao {
         if (upserts.isNotEmpty()) upsertCheckpoints(upserts)
         if (deleteNames.isNotEmpty()) deleteCheckpoints(deleteNames)
     }
+
+    /**
+     * Same as [commitTransition], plus the private local summaries for the committed rows.
+     * Summaries are idempotent (unique key) and never touched by ACK. Sleep summaries
+     * skip any interval that overlaps an existing one, so a stage never double-counts.
+     */
+    @Transaction
+    suspend fun commitTransitionWithSummaries(
+        records: List<HealthRecordEntity>,
+        upserts: List<CollectorCheckpointEntity>,
+        deleteNames: List<String>
+    ) {
+        commitTransition(records, upserts, deleteNames)
+        for (row in records.mapNotNull { LocalSummaries.from(it) }) {
+            if (row.kind == LocalSummaries.KIND_SLEEP &&
+                overlapCount(LocalSummaries.KIND_SLEEP, row.startMs, row.endMs) > 0
+            ) continue
+            insertSummaryIgnore(row)
+        }
+    }
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSummaryIgnore(row: LocalSummaryEntity): Long
+
+    @Query("SELECT COUNT(*) FROM local_summary WHERE kind = :kind AND start_ms < :endMs AND end_ms > :startMs")
+    suspend fun overlapCount(kind: Int, startMs: Long, endMs: Long): Int
+
+    /** Heart rate older than 48 h and activity/sleep older than 14 d are removed. Never ACK-driven. */
+    @Query(LocalSummaries.PRUNE_SQL)
+    suspend fun pruneSummaries(hrCutoff: Long, activityCutoff: Long): Int
+
+    @Query("SELECT * FROM local_summary WHERE kind = :kind AND end_ms >= :sinceMs ORDER BY start_ms ASC")
+    suspend fun summariesSince(kind: Int, sinceMs: Long): List<LocalSummaryEntity>
+
+    @Query("SELECT MAX(id) FROM local_summary")
+    fun observeSummaryChanges(): kotlinx.coroutines.flow.Flow<Long?>
 }
 
 /**
@@ -180,9 +216,14 @@ interface SeenHcDao {
 }
 
 @Database(
-    entities = [HealthRecordEntity::class, SeenHcRecord::class, CollectorCheckpointEntity::class],
-    version = 2,
-    exportSchema = false
+    entities = [
+        HealthRecordEntity::class,
+        SeenHcRecord::class,
+        CollectorCheckpointEntity::class,
+        LocalSummaryEntity::class
+    ],
+    version = 3,
+    exportSchema = true
 )
 abstract class HealthDatabase : RoomDatabase() {
     abstract fun healthDao(): HealthDao
@@ -206,6 +247,24 @@ abstract class HealthDatabase : RoomDatabase() {
             }
         }
 
+        /** v2 → v3: adds the private local summary table. Queued rows and checkpoints are untouched. */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `local_summary` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`kind` INTEGER NOT NULL, " +
+                        "`start_ms` INTEGER NOT NULL, " +
+                        "`end_ms` INTEGER NOT NULL, " +
+                        "`value` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_local_summary_kind_start_ms_end_ms` " +
+                        "ON `local_summary` (`kind`, `start_ms`, `end_ms`)"
+                )
+            }
+        }
+
         @Volatile
         private var instance: HealthDatabase? = null
 
@@ -216,7 +275,7 @@ abstract class HealthDatabase : RoomDatabase() {
                     context.applicationContext,
                     HealthDatabase::class.java,
                     "health_bridge.db"
-                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
             }
     }
 }

@@ -24,16 +24,17 @@ for target, info in [('AncsBridge', 'Info-Generated.plist'), ('WatchStatus', 'In
 android = '{http://schemas.android.com/apk/res/android}'
 manifest = ET.parse(root / 'wearos-app/app/src/main/AndroidManifest.xml')
 services = {s.get(android + 'name'): s for s in manifest.findall('application/service')}
-for kind, names in [('Tile', ['Camera', 'FindPhone', 'DeviceStatus', 'Tools']),
-                    ('Complication', ['Camera', 'FindPhone', 'Battery', 'Connection', 'Sync', 'Tools'])]:
+for kind, names in [('Tile', ['Camera', 'FindPhone', 'DeviceStatus', 'Tools', 'Health', 'Sleep']),
+                    ('Complication', ['Camera', 'FindPhone', 'Battery', 'Connection', 'Sync', 'Tools', 'Health'])]:
     for name in names:
-        service = services[f'.tools.{name}{kind}Service']
+        package = 'health' if name in ('Health', 'Sleep') else 'tools'
+        service = services[f'.{package}.{name}{kind}Service']
         assert service.get(android + 'exported') == 'true'
         assert service.get(android + 'permission') == f'com.google.android.wearable.permission.BIND_{kind.upper()}_PROVIDER'
         if kind == 'Complication':
             metadata = {m.get(android + 'name'): m.get(android + 'value') for m in service.findall('meta-data')}
             assert metadata['android.support.wearable.complications.SUPPORTED_TYPES'] == 'SHORT_TEXT'
-            assert metadata['android.support.wearable.complications.UPDATE_PERIOD_SECONDS'] == ('300' if name in ('Battery', 'Connection') else '0')
+            assert metadata['android.support.wearable.complications.UPDATE_PERIOD_SECONDS'] == ('300' if name in ('Battery', 'Connection', 'Health') else '0')
 for key,tag in [('steps',2),('floors',9),('distanceCm',10)]:
     cls=key[0].upper()+key[1:]
     assert f'TYPE_{key.upper()} = {tag}\n' in read('HealthTlv.kt')
@@ -43,6 +44,10 @@ for key,tag in [('steps',2),('floors',9),('distanceCm',10)]:
     assert f'func write{cls}(' in read('HealthKitWriter.swift')
     assert f'HealthRecordMapper.{key}(' in read('HealthServicesCollector.kt')
     assert f'record(&w, type: {tag}, id: 7)' in read('HealthTLVTests.swift')
+assert 'TYPE_DETECTED_SLEEP = 11' in read('HealthTlv.kt')
+assert 'case detectedSleep = 11' in read('HealthTLV.swift')
+assert 'writer.writeDetectedSleep(' in read('HealthSyncManager.swift')
+assert 'HKCategoryValueSleepAnalysis.asleepUnspecified' in read('HealthKitWriter.swift')
 for path in (root/'ios-app').rglob('*.swift'):
     if 'DerivedData' not in path.parts: assert path.name+' in Sources' in read('project.pbxproj'),path
 print('Static checks passed for XML, HealthKit metadata, widgets, Tiles, complications, Xcode sources, merge markers and activity record mappings.')

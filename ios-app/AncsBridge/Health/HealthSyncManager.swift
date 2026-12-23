@@ -415,7 +415,9 @@ final class HealthSyncManager: ObservableObject {
         }
         // Negotiated import mask is enforced before dedupe: records outside it are
         // neither saved, ACKed, nor counted, including battery when not negotiated.
-        if let caps = run.caps, !HealthCapabilities.allowsImport(record.type, mask: caps) {
+        // Without a CAPS agreement the legacy HELLO mask applies (tag 11 excluded).
+        let mask = run.caps ?? HealthCapabilities.helloOnlyRecordCaps
+        if !HealthCapabilities.allowsImport(record.type, mask: mask) {
             if pending != nil { abandonPendingWorkout(reason: "tag \(record.type) not negotiated") }
             logger.info("Record type \(record.type.rawValue) not negotiated; left queued")
             advance(run)
@@ -554,6 +556,8 @@ final class HealthSyncManager: ObservableObject {
             writer.writeDistanceCm(count: count, startMs: startMs, endMs: endMs, recordId: id, nonce: run.nonce, completion: done)
         case .sleep(let stage, let startMs, let endMs):
             writer.writeSleep(stage: stage, startMs: startMs, endMs: endMs, recordId: id, nonce: run.nonce, completion: done)
+        case .detectedSleep(let startMs, let endMs, _):
+            writer.writeDetectedSleep(startMs: startMs, endMs: endMs, recordId: id, nonce: run.nonce, completion: done)
         default:
             advance(run)
         }
@@ -648,7 +652,7 @@ final class HealthSyncManager: ObservableObject {
         case .steps: return .steps
         case .floors: return .floors
         case .distanceCm: return .distanceWalkingRunning
-        case .sleep: return .sleep
+        case .sleep, .detectedSleep: return .sleep
         default: return nil
         }
     }

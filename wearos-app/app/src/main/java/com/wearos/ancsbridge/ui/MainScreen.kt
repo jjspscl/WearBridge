@@ -17,6 +17,9 @@ import androidx.wear.compose.foundation.lazy.*
 import androidx.wear.compose.material3.*
 import androidx.wear.compose.navigation3.rememberSwipeDismissableSceneStrategy
 import com.wearos.ancsbridge.ancs.NotificationSettingsScreen
+import com.wearos.ancsbridge.health.HealthChart
+import com.wearos.ancsbridge.health.HealthDetailScreen
+import com.wearos.ancsbridge.health.HealthHubScreen
 import com.wearos.ancsbridge.model.ConnectionState
 import com.wearos.ancsbridge.tools.ToolsScreen
 import com.wearos.ancsbridge.viewmodel.MainViewModel
@@ -57,10 +60,15 @@ fun StartupPermissionScreen(openSettings: () -> Unit) {
 fun MainScreen(viewModel: MainViewModel, onPairWithoutApp: () -> Unit, initialPage: String = "home",
                onRequestHealth: () -> Unit, onBattery: () -> Unit) {
     var page by rememberSaveable { mutableStateOf(initialPage) }
-    val back = { page = "home" }
+    val healthDetail = page != "health_hub" && page.startsWith("health_")
+    val back = { page = if (healthDetail) "health_hub" else "home" }
     AppScaffold {
         NavDisplay(
-            backStack = if (page == "home") listOf("home") else listOf("home", page),
+            backStack = when {
+                page == "home" -> listOf("home")
+                healthDetail -> listOf("home", "health_hub", page)
+                else -> listOf("home", page)
+            },
             onBack = back,
             sceneStrategies = listOf(rememberSwipeDismissableSceneStrategy<String>()),
             entryProvider = entryProvider<String> {
@@ -79,10 +87,24 @@ fun MainScreen(viewModel: MainViewModel, onPairWithoutApp: () -> Unit, initialPa
                 entry("status") { DeviceStatusScreen(viewModel, back) }
                 entry("health") {
                     Menu("Health access", "Review", onRequestHealth) {
-                        item { Note("Motion measures activity. Heart rate needs sensor access, including in the background.") }
-                        item { Note("Health Connect can share sleep and workouts when available. Skip any optional permission.") }
+                        item { Note("Physical activity allows motion totals and sleep detection on supported watches. Detected sleep has no stages.") }
+                        item { Note("Heart rate needs sensor access, including in the background. Stages and workouts require Health Connect. All health permissions are optional.") }
                     }
                 }
+                entry("health_hub") {
+                    val ready by viewModel.healthControlReady.collectAsStateWithLifecycle()
+                    HealthHubScreen(
+                        syncReady = ready,
+                        onBack = back,
+                        onOpen = { chart -> page = "health_${chart.name}" },
+                        onAccess = { page = "health" },
+                        onSyncStatus = { page = "status" },
+                    )
+                }
+                for (chart in HealthChart.entries) {
+                    entry("health_${chart.name}") { HealthDetailScreen(chart) { page = "health_hub" } }
+                }
+                entry("sleep") { HealthDetailScreen(HealthChart.SLEEP, back) }
                 entry("clear") {
                     Menu("Clear alerts?") {
                         item { Note("Remove alerts on this watch only.") }
@@ -140,6 +162,7 @@ private fun Home(model: MainViewModel, open: (String) -> Unit) {
         link("tools", "All tools", Icons.Rounded.Build)
         link("alerts", "Notifications", Icons.Rounded.Notifications)
         link("replies", "Call replies", Icons.AutoMirrored.Rounded.Message)
+        link("health_hub", "Health", Icons.Rounded.Favorite)
         link("health", "Health access", Icons.Rounded.Favorite)
         link("battery", "Background access", Icons.Rounded.BatteryFull)
         if (paired) link("pair", "Pair another", Icons.Rounded.Add)

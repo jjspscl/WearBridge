@@ -13,6 +13,8 @@ import androidx.health.services.client.PassiveListenerCallback
 import androidx.health.services.client.data.DataPointContainer
 import androidx.health.services.client.data.DataType
 import androidx.health.services.client.data.PassiveListenerConfig
+import androidx.health.services.client.data.UserActivityInfo
+import androidx.health.services.client.data.UserActivityState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,19 +38,24 @@ import java.util.concurrent.TimeUnit
  * only enqueue. No task interleaves with another.
  *
  * Grants, re-evaluated every minute and on registration failure:
- *  - motion (STEPS / FLOORS / DISTANCE): ACTIVITY_RECOGNITION.
+ *  - motion (STEPS / FLOORS / DISTANCE, and passive asleep): ACTIVITY_RECOGNITION.
  *  - passive HEART_RATE_BPM: BODY_SENSORS AND BODY_SENSORS_BACKGROUND, and the
  *    device must advertise HEART_RATE_BPM. No MeasureClient fallback.
- *  If HR registration fails, the collector re-registers motion-only and blocks
- *  HR until the grants change. Other failures retry on the next tick.
+ *  - passive asleep: requires ACTIVITY_RECOGNITION and an advertised ASLEEP user
+ *    activity state. It is requested through the passive user-activity flag.
+ *
+ * Fallback on registration failure, in order: drop passive asleep, then drop HR.
+ * Each dropped metric stays off until the grants change. Steps, floors and distance
+ * keep their registration. Other failures retry on the next tick.
  *
  * Heart rate is gated on sample timestamps (≥ HR_MIN_INTERVAL_MS between
  * accepted samples), so batched and out-of-order samples behave the same as
  * live ones.
  *
  * Steps: interval STEPS is preferred. STEPS_DAILY is used only when interval
- * steps are unsupported. Pending buckets and counter high-water marks are
- * checkpointed in Room and committed atomically with emitted records.
+ * steps are unsupported. Pending buckets, counter high-water marks and the open
+ * asleep interval are checkpointed in Room and committed atomically with emitted
+ * records and their local summaries.
  */
 class HealthServicesCollector(
     private val context: Context,
@@ -68,6 +75,9 @@ class HealthServicesCollector(
         private const val CAPABILITY_TIMEOUT_S = 10L
         private const val CLEAR_TIMEOUT_S = 5L
 
+        /** Summary pruning runs about hourly on the tick. */
+        private const val PRUNE_EVERY_TICKS = 60
+
         // Unsent records older than this are dropped so a dead link can't grow the DB forever.
         private const val RECORD_RETENTION_MS = 14L * 24 * 60 * 60 * 1000
 
@@ -83,6 +93,16 @@ class HealthServicesCollector(
 
     private data class Grants(val motion: Boolean, val hr: Boolean)
 
+    /** What the device advertises for passive monitoring. */
+    private data class Capabilities(val dataTypes: Set<DataType<*, *>>, val userActivity: Set<UserActivityState>)
+
+    /** What is currently registered with Health Services. */
+    private data class Registration(val types: Set<DataType<*, *>>, val sleep: Boolean) {
+        companion object {
+            val NONE = Registration(emptySet(), false)
+        }
+    }
+
     private val healthClient = HealthServices.getClient(context)
     private val passiveClient = healthClient.passiveMonitoringClient
     private val directExecutor = Executor { it.run() }
@@ -92,17 +112,20 @@ class HealthServicesCollector(
 
     private val work = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private var tickJob: Job? = null
+    private var tickCount = 0
 
     // ---- Confined to the consumer coroutine ----------------------------------
     private val floors = DailyCounter()
     private val distance = DailyCounter()
     private val dailySteps = DailyCounter()
     private val stepsBucket = StepsBucket(STEPS_BUCKET_SPAN_MS)
-    private var capabilities: Set<DataType<*, *>>? = null
+    private val sleep = SleepTracker()
+    private var capabilities: Capabilities? = null
     private var useDailySteps = false
-    private var registeredTypes: Set<DataType<*, *>> = emptySet()
+    private var registered: Registration = Registration.NONE
     private var lastGrants: Grants? = null
     private var hrBlocked = false
+    private var sleepBlocked = false
     private var lastHrTs: Long? = null
     private val pendingRecords = mutableListOf<HealthRecordEntity>()
     private var checkpoints = CheckpointDelta(emptyList())
@@ -141,9 +164,10 @@ class HealthServicesCollector(
         context.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         post {
             restoreCheckpoints()
-            val cutoff = System.currentTimeMillis() - RECORD_RETENTION_MS
-            val pruned = dao.deleteOlderThan(cutoff)
+            val now = System.currentTimeMillis()
+            val pruned = dao.deleteOlderThan(now - RECORD_RETENTION_MS)
             if (pruned > 0) Log.i(TAG, "Pruned $pruned health records older than 14 days")
+            dao.pruneSummaries(LocalSummaries.hrCutoff(now), LocalSummaries.activityCutoff(now))
             reconcile()
         }
         tickJob = scope.launch {
@@ -186,12 +210,20 @@ class HealthServicesCollector(
 
         override fun onPermissionLost() {
             Log.e(TAG, "Health Services permission lost — re-evaluating grants")
-            post { registeredTypes = emptySet() }
+            post {
+                registered = Registration.NONE
+                updateSleepAccess(false)
+            }
         }
 
         override fun onNewDataPointsReceived(dataPoints: DataPointContainer) {
             val boot = Instant.now().minusMillis(SystemClock.elapsedRealtime())
             post { handlePoints(dataPoints, boot) }
+        }
+
+        override fun onUserActivityInfoReceived(info: UserActivityInfo) {
+            val boot = Instant.now().minusMillis(SystemClock.elapsedRealtime())
+            post { handleUserActivity(info, boot) }
         }
     }
 
@@ -205,10 +237,10 @@ class HealthServicesCollector(
         hr = granted(PERM_BODY_SENSORS) && granted(PERM_BODY_SENSORS_BACKGROUND)
     )
 
-    private suspend fun fetchCapabilities(): Set<DataType<*, *>>? = withContext(Dispatchers.IO) {
+    private suspend fun fetchCapabilities(): Capabilities? = withContext(Dispatchers.IO) {
         runCatching {
-            passiveClient.getCapabilitiesAsync().get(CAPABILITY_TIMEOUT_S, TimeUnit.SECONDS)
-                .supportedDataTypesPassiveMonitoring
+            val caps = passiveClient.getCapabilitiesAsync().get(CAPABILITY_TIMEOUT_S, TimeUnit.SECONDS)
+            Capabilities(caps.supportedDataTypesPassiveMonitoring, caps.supportedUserActivityStates)
         }.getOrNull()
     }
 
@@ -216,15 +248,23 @@ class HealthServicesCollector(
         withContext(Dispatchers.IO) {
             runCatching { passiveClient.clearPassiveListenerCallbackAsync().get(CLEAR_TIMEOUT_S, TimeUnit.SECONDS) }
         }
-        registeredTypes = emptySet()
+        registered = Registration.NONE
+    }
+
+    private suspend fun updateSleepAccess(allowed: Boolean) {
+        val now = System.currentTimeMillis()
+        if (sleep.setAccess(allowed, now, now - SystemClock.elapsedRealtime())) commit(emptyList())
     }
 
     /** Brings the registration in line with current grants and capabilities. */
     private suspend fun reconcile() {
-        val supported = capabilities ?: fetchCapabilities()?.also { capabilities = it }
+        val caps = capabilities ?: fetchCapabilities()?.also { capabilities = it }
+        val supported = caps?.dataTypes
         val grants = currentGrants()
+        updateSleepAccess(grants.motion)
         if (grants != lastGrants) {
             hrBlocked = false
+            sleepBlocked = false
             lastGrants = grants
         }
 
@@ -241,39 +281,58 @@ class HealthServicesCollector(
         if (grants.hr && !hrBlocked && supported != null && DataType.HEART_RATE_BPM in supported) {
             types += DataType.HEART_RATE_BPM
         }
+        val wantSleep = grants.motion && !sleepBlocked && caps != null &&
+            UserActivityState.USER_ACTIVITY_ASLEEP in caps.userActivity
 
-        if (types == registeredTypes) return
-        if (registeredTypes.isNotEmpty()) clearRegistration()
-        if (types.isEmpty()) {
+        val target = Registration(types, wantSleep)
+        if (target == registered) return
+        if (registered != Registration.NONE) clearRegistration()
+        if (target == Registration.NONE) {
             Log.i(TAG, "No granted passive metrics — not registered")
             return
         }
         try {
             val config = PassiveListenerConfig.builder()
                 .setDataTypes(types)
-                .setShouldUserActivityInfoBeRequested(false)
+                .setShouldUserActivityInfoBeRequested(target.sleep)
                 .build()
             passiveClient.setPassiveListenerCallback(config, directExecutor, callback)
-            registeredTypes = types
-            Log.i(TAG, "Passive registration: motion=${grants.motion} hr=${DataType.HEART_RATE_BPM in types} blocked=$hrBlocked")
+            registered = target
+            Log.i(
+                TAG,
+                "Passive registration: motion=${grants.motion} hr=${DataType.HEART_RATE_BPM in types} " +
+                    "sleep=${target.sleep} blocked=$hrBlocked"
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Passive registration threw: ${e.javaClass.simpleName}")
-            if (DataType.HEART_RATE_BPM in types) {
+            fallBack(target)
+        }
+    }
+
+    /**
+     * Drops one optional metric after a failed registration and retries. Passive asleep goes first,
+     * then HR. Steps, floors and distance keep their registration.
+     */
+    private suspend fun fallBack(failed: Registration) {
+        when {
+            failed.sleep -> {
+                sleepBlocked = true
+                Log.w(TAG, "Passive asleep registration failed — retrying without asleep")
+                reconcile()
+            }
+            DataType.HEART_RATE_BPM in failed.types -> {
                 hrBlocked = true
+                Log.w(TAG, "Passive HR registration failed — falling back to motion-only")
                 reconcile()
             }
         }
     }
 
-    /** HR-including registration failed: drop HR and register motion-only. Other failures retry on tick. */
+    /** Registration failed asynchronously: drop the optional metric that was registered. */
     private suspend fun onRegistrationFailedTask() {
-        val hrWasRegistered = DataType.HEART_RATE_BPM in registeredTypes
-        registeredTypes = emptySet()
-        if (hrWasRegistered) {
-            hrBlocked = true
-            Log.w(TAG, "Passive HR registration failed — falling back to motion-only")
-            reconcile()
-        }
+        val failed = registered
+        registered = Registration.NONE
+        if (failed != Registration.NONE) fallBack(failed)
     }
 
     private suspend fun tick() {
@@ -289,6 +348,9 @@ class HealthServicesCollector(
         } else if (pendingRecords.isNotEmpty() || checkpoints.needsRetry) {
             commit(emptyList())
         }
+        if (++tickCount % PRUNE_EVERY_TICKS == 0) {
+            dao.pruneSummaries(LocalSummaries.hrCutoff(now), LocalSummaries.activityCutoff(now))
+        }
         reconcile()
     }
 
@@ -302,10 +364,11 @@ class HealthServicesCollector(
         rows[CP_FLOORS]?.let { floors.restore(DailyCounter.State(it.day, it.high, it.lastTs)) }
         rows[CP_DISTANCE]?.let { distance.restore(DailyCounter.State(it.day, it.high, it.lastTs)) }
         rows[CP_STEPS_DAILY]?.let { dailySteps.restore(DailyCounter.State(it.day, it.high, it.lastTs)) }
+        sleep.restore(rows[SleepTracker.NAME])
     }
 
     /**
-     * Writes outgoing records plus changed checkpoints in one transaction.
+     * Writes outgoing records, their local summaries and changed checkpoints in one transaction.
      * A pending bucket with no steps is kept; an empty bucket removes its row.
      */
     private suspend fun commit(records: List<HealthRecordEntity>) {
@@ -323,16 +386,19 @@ class HealthServicesCollector(
         } else {
             deletes += CP_STEPS_BUCKET
         }
+        upserts += sleep.toCheckpoint()
+
         // A failed transaction leaves the outgoing rows in memory. A later
         // checkpoint must include those same rows before advancing the counters.
         pendingRecords += records
         withContext(NonCancellable) {
             checkpoints.commit(pendingRecords.toList(), upserts, deletes) { r, u, d ->
-                dao.commitTransition(r, u, d)
+                dao.commitTransitionWithSummaries(r, u, d)
             }
             if (pendingRecords.isNotEmpty()) {
                 pendingRecords.clear()
                 onRecordsAvailable()
+                HealthSurfaces.notifyChanged(context)
             }
         }
     }
@@ -356,6 +422,7 @@ class HealthServicesCollector(
     private suspend fun handlePoints(dp: DataPointContainer, boot: Instant) {
         val out = mutableListOf<HealthRecordEntity>()
         val grants = currentGrants()
+        if (!grants.motion) updateSleepAccess(false)
         if (grants.hr) {
             dp.getData(DataType.HEART_RATE_BPM)
                 .map { it.value.toInt() to it.getTimeInstant(boot).toEpochMilli() }
@@ -366,6 +433,27 @@ class HealthServicesCollector(
         }
         val motionChanged = grants.motion && collectMotion(dp, boot, out)
         if (motionChanged || out.isNotEmpty()) commit(out)
+    }
+
+    /**
+     * One passive user-activity transition, delivered by its own callback and serialized here.
+     * [SleepTracker] drops duplicate and stale timestamps, so a replayed or late update cannot
+     * regress or duplicate an interval. The checkpoint is written even when no interval closes.
+     */
+    private suspend fun handleUserActivity(info: UserActivityInfo, boot: Instant) {
+        if (!currentGrants().motion) return updateSleepAccess(false)
+        if (!registered.sleep || info.stateChangeTime.isAfter(Instant.now())) return
+        val kind = when (info.userActivityState) {
+            UserActivityState.USER_ACTIVITY_ASLEEP -> SleepTracker.Kind.ASLEEP
+            UserActivityState.USER_ACTIVITY_PASSIVE, UserActivityState.USER_ACTIVITY_EXERCISE -> SleepTracker.Kind.WAKE
+            else -> SleepTracker.Kind.UNKNOWN
+        }
+        val out = mutableListOf<HealthRecordEntity>()
+        sleep.apply(
+            boot.toEpochMilli(),
+            listOf(SleepTracker.Event(kind, info.stateChangeTime.toEpochMilli()))
+        ).forEach { out += HealthRecordMapper.detectedSleep(it.startMs, it.endMs) }
+        commit(out)
     }
 
     private fun collectMotion(dp: DataPointContainer, boot: Instant, out: MutableList<HealthRecordEntity>): Boolean {

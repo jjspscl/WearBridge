@@ -698,6 +698,11 @@ final class MockHealthKitWriter: HealthKitWriter {
         mockSave("sleep", recordId, completion)
     }
 
+    override func writeDetectedSleep(startMs: Int64, endMs: Int64, recordId: Int64, nonce: UInt32,
+                                     completion: @escaping (Bool) -> Void) {
+        mockSave("detectedSleep", recordId, completion)
+    }
+
     override func writeWorkout(header: WorkoutHeader, hrSamples: [(timestampMs: Int64, bpm: UInt16)],
                                gpsPoints: [GpsPoint], recordId: Int64, nonce: UInt32,
                                completion: @escaping (Bool) -> Void) {
@@ -1070,11 +1075,11 @@ final class HealthCapsFixtureTests: XCTestCase {
         XCTAssertEqual(HealthControlCodec.encode(.capsReply(version: 2, recordCaps: 0x3F7, featureCaps: 0)), expected)
     }
 
-    func testRecordCapsExcludesTagFour() {
-        // Bit n = record tag n+1. 0x3F7 sets tags 1-3 and 5-10; bit 3 (tag 4) is clear.
+    func testSupportedMaskExcludesTagFourAndIncludesTagEleven() {
+        // Bit n = record tag n+1: tag 4 (bit 3) is never supported; tags 1-3, 5-11 are.
         let recordCaps = HealthCapabilities.supportedRecordCaps
         XCTAssertEqual((recordCaps >> 3) & 1, 0)
-        for tag in [1, 2, 3, 5, 6, 7, 8, 9, 10] as [UInt32] {
+        for tag in [1, 2, 3, 5, 6, 7, 8, 9, 10, 11] as [UInt32] {
             XCTAssertEqual((recordCaps >> (tag - 1)) & 1, 1, "tag \(tag)")
         }
     }
@@ -1159,7 +1164,7 @@ final class HealthSyncManagerMixedCapsTests: XCTestCase {
     }
 
     func testWatchOfferFixtureGetsMatchingCapsReply() throws {
-        let offer = try XCTUnwrap(WireFixtures.load().first { $0.name == "watch offer" })
+        let offer = try XCTUnwrap(WireFixtures.load().first { $0.name == "2.1 watch offer" })
         manager.handleControlWrite(WireFixtures.bytes(hex: offer.hex))
         XCTAssertTrue(channel.capsReplies.isEmpty)
         manager.handleControlWrite(WireFixtures.bytes(hex: "01ddccbbaaff0807060504030201"))
@@ -1247,7 +1252,7 @@ final class HealthSyncManagerMixedCapsTests: XCTestCase {
 
     func testCapsThenFlightsSyncAcksAfterReply() throws {
         manager.handleControlWrite(WireFixtures.bytes(hex: "01ddccbbaaff0807060504030201"))
-        let offer = try XCTUnwrap(WireFixtures.load().first { $0.name == "watch offer" })
+        let offer = try XCTUnwrap(WireFixtures.load().first { $0.name == "2.1 watch offer" })
         manager.handleControlWrite(WireFixtures.bytes(hex: offer.hex))
         XCTAssertTrue(channel.ackBatches.isEmpty, "a CAPS reply is not an ACK")
         send(batch([countRecord(type: 9, id: 11, count: 2)]))
